@@ -1,0 +1,29 @@
+---
+name: pinball-testing
+description: Write, compile, and investigate Pinball tests and application semantic definitions.
+---
+
+Read the project's Pinball quickstart and guide. Inspect the app interfaces
+and existing behavioral files before drafting scenarios.
+
+1. Initialize the host when it has no Pinball configuration. Use the
+   packaged runtime and the installed CLI as described in the quickstart.
+2. Search with `pinball vocabulary <query>` before introducing a phrase.
+   Reuse semantic IDs in compositions and review callers with
+   `pinball vocabulary --used-by <id>` before changing a definition.
+3. Express the user's observable outcome in `.pinball` files. Put
+   selectors, requests, and queries in application-owned TOML. Compose
+   existing actions and give repeated groups of checks a state.
+4. Use setup to prepare prerequisites. Exercise the intended product
+   interface in `do`. Verify the result with specific evidence. For an
+   attempted mutation, verify both the user-facing result and the persisted
+   outcome where appropriate.
+5. Run `pinball check`, use `pinball explain` to confirm bindings and
+   composition, and execute the targeted file with `pinball run`.
+6. On failure, inspect the expected and actual evidence and both source
+   locations. Check fixture assumptions and reproduce the product behavior
+   through the declared interface. Keep assertion strength and semantic
+   coverage when fixing the underlying issue.
+
+Use synthetic data. Query the framework guide for adapter arguments,
+matrix rules, packaging, and optional diagnostics.

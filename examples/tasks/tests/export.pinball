@@ -1,0 +1,15 @@
+# The scenario boots only the task service.
+test "Export completed task"
+
+do Create task paperwork
+do Complete task paperwork
+expect Task paperwork is complete
+do Export the task list
+expect
+  The task export exists
+  The export contains paperwork
+
+test "Archive a task"
+do Create task follow-up
+do Archive task follow-up
+expect Task follow-up is archived

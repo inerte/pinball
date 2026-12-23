@@ -1,0 +1,114 @@
+use anyhow::Result;
+use serde_json::Value;
+use std::{collections::BTreeMap, fs, path::Path};
+
+fn js(value: &Value) -> String {
+    value.to_string()
+}
+fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
+    mappings.push(serde_json::json!({
+        "generated_line": out.bytes().filter(|b| *b == b'\n').count() + 1,
+        "behavior": n["origin"],
+        "definition": n["source"],
+        "semantic_id": n["id"],
+    }));
+    let pad = " ".repeat(indent);
+    if let Some(p) = n.get("primitive") {
+        out.push_str(&format!("{pad}await mutate(ctx, {}, {});\n", js(p), js(n)));
+    } else if n["kind"] == "observation" {
+        out.push_str(&format!("{pad}await observe(ctx, {});\n", js(n)));
+    } else {
+        let op = if n["kind"] == "state" {
+            "verify"
+        } else {
+            "sequence"
+        };
+        let label = n.get("phrase").unwrap_or(&n["id"]);
+        out.push_str(&format!("{pad}await {op}({}, [\n", js(label)));
+        for child in n["children"].as_array().unwrap() {
+            out.push_str(&format!("{pad}  async () => {{\n"));
+            node(out, child, indent + 4, mappings);
+            out.push_str(&format!("{pad}  }},\n"));
+        }
+        out.push_str(&format!("{pad}]);\n"));
+    }
+}
+
+pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
+    fs::write(
+        dir.join("pinball-ir.json"),
+        serde_json::to_string_pretty(ir)?,
+    )?;
+    let mut projects: BTreeMap<String, (Value, Value, Vec<String>)> = BTreeMap::new();
+    let mut source_maps = BTreeMap::new();
+    for (i, test) in ir["tests"].as_array().unwrap().iter().enumerate() {
+        let name = format!("case-{i}.spec.ts");
+        let browser = test["browser"].as_bool().unwrap();
+        let mut output = String::from(
+            "import { test, mutate, observe, verify, sequence } from 'pinball-runtime';\n",
+        );
+        let page = if browser { ", page" } else { "" };
+        output.push_str(&format!(
+            "test({}, async ({{ pinball{page} }}) => {{\n  const ctx = {{ ...pinball{} }};\n",
+            js(&test["name"]),
+            if browser { ", page" } else { "" }
+        ));
+        let mut mappings = vec![];
+        for group in test["groups"].as_array().unwrap() {
+            let op = if group["kind"] == "expect" {
+                "verify"
+            } else {
+                "sequence"
+            };
+            output.push_str(&format!("  await {op}({}, [\n", js(&group["kind"])));
+            for n in group["operations"].as_array().unwrap() {
+                output.push_str("    async () => {\n");
+                node(&mut output, n, 6, &mut mappings);
+                output.push_str("    },\n");
+            }
+            output.push_str("  ]);\n");
+        }
+        output.push_str("});\n");
+        fs::write(dir.join(&name), output)?;
+        source_maps.insert(name.clone(), mappings);
+        for env in test["environments"].as_array().unwrap() {
+            let project = format!(
+                "{}-{}",
+                env["browser"].as_str().unwrap_or("backend"),
+                env["appearance"].as_str().unwrap()
+            );
+            projects
+                .entry(project)
+                .or_insert_with(|| (env["browser"].clone(), env["appearance"].clone(), vec![]))
+                .2
+                .push(format!("**/{name}"));
+        }
+    }
+    fs::write(
+        dir.join("source-map.json"),
+        serde_json::to_string_pretty(&source_maps)?,
+    )?;
+    let projects: Vec<_> = projects
+        .into_iter()
+        .map(|(name, (browser, appearance, files))| {
+            let mut use_options = serde_json::json!({"colorScheme":appearance});
+            if !browser.is_null() {
+                use_options["browserName"] = browser;
+            }
+            serde_json::json!({"name":name,"testMatch":files,"use":use_options})
+        })
+        .collect();
+    let config = format!(
+        "import {{ defineConfig }} from '@playwright/test';\nimport {{ Reporter }} from 'pinball-runtime';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[['./reporter.ts']], projects:{}, use:{{actionTimeout:5000, navigationTimeout:5000, trace:process.env.PINBALL_UNSAFE_ARTIFACTS==='1'?'retain-on-failure':'off', screenshot:process.env.PINBALL_UNSAFE_ARTIFACTS==='1'?'only-on-failure':'off'}}}});\n",
+        serde_json::to_string_pretty(&projects)?
+    );
+    fs::write(
+        dir.join("playwright.config.ts"),
+        config.replace("import { Reporter } from 'pinball-runtime';\n", ""),
+    )?;
+    fs::write(
+        dir.join("reporter.ts"),
+        "export { Reporter as default } from 'pinball-runtime';\n",
+    )?;
+    Ok(())
+}

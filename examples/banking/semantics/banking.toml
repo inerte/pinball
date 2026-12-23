@@ -1,0 +1,172 @@
+# All vocabulary here belongs to the example application.
+[types.Person.values]
+Alice = { id = "Alice" }
+Bob = { id = "Bob" }
+
+[types.Money]
+prefix = "$"
+scale = 2
+
+[[operation]]
+id = "set-balance"
+kind = "setup"
+phrase = "{user} has a balance of {amount}"
+params = { user = "Person", amount = "Money" }
+steps = [{ op = "sqlite.exec", sql = "INSERT OR REPLACE INTO accounts VALUES (?,?)", args = ["{user.id}", "{amount}"] }]
+
+[[operation]]
+id = "sign-in"
+kind = "setup"
+phrase = "{user} is signed in"
+params = { user = "Person" }
+steps = [{ op = "browser.cookie", name = "user", value = "{user.id}" }]
+
+[[operation]]
+id = "open-app"
+kind = "action"
+phrase = "{user} opens the application"
+params = { user = "Person" }
+steps = [{ call = "authenticated", user = "{user}" }, { op = "browser.goto", path = "/" }]
+
+[[operation]]
+id = "open-transfer"
+kind = "action"
+phrase = "{user} opens Transfer"
+params = { user = "Person" }
+steps = [{ call = "authenticated", user = "{user}" }, { op = "browser.click", locator = { role = "link", name = "Transfer" } }]
+
+[[operation]]
+id = "enter-amount"
+kind = "action"
+params = { amount = "Money" }
+steps = [{ op = "browser.fill", locator = { label = "Amount" }, value = "{amount}" }]
+
+[[operation]]
+id = "select-recipient"
+kind = "action"
+params = { recipient = "Person" }
+steps = [{ op = "browser.select", locator = { label = "Recipient" }, value = "{recipient.id}" }]
+
+[[operation]]
+id = "confirm-transfer"
+kind = "action"
+steps = [{ op = "browser.click", locator = { role = "button", name = "Send" } }]
+
+[[operation]]
+id = "transfer-money"
+kind = "action"
+phrase = "{user} sends {amount} to {recipient}"
+params = { user = "Person", amount = "Money", recipient = "Person" }
+steps = [{ call = "authenticated", user = "{user}" }, { call = "enter-amount", amount = "{amount}" }, { call = "select-recipient", recipient = "{recipient}" }, { call = "confirm-transfer" }]
+
+[[operation]]
+id = "summary-visible"
+kind = "observation"
+read = { op = "browser.visible", locator = { role = "heading", name = "Account Summary" } }
+compare = { equals = true }
+
+[[operation]]
+id = "transfer-visible"
+kind = "observation"
+read = { op = "browser.visible", locator = { role = "heading", name = "Transfer" } }
+compare = { equals = true }
+
+[[operation]]
+id = "transfer-link-visible"
+kind = "observation"
+read = { op = "browser.visible", locator = { role = "link", name = "Transfer" } }
+compare = { equals = true }
+
+[[operation]]
+id = "authenticated"
+kind = "observation"
+params = { user = "Person" }
+read = { op = "http.read", path = "/session", field = "/user" }
+compare = { equals = "{user.id}" }
+
+[[operation]]
+id = "name-visible"
+kind = "observation"
+params = { user = "Person" }
+read = { op = "browser.text", locator = { testid = "name" } }
+compare = { equals = "{user.id}" }
+
+[[operation]]
+id = "activity-loaded"
+kind = "observation"
+read = { op = "browser.visible", locator = { testid = "activity" } }
+compare = { equals = true }
+
+[[operation]]
+id = "no-alert"
+kind = "observation"
+read = { op = "browser.visible", locator = { role = "alert" } }
+compare = { equals = false }
+
+[[operation]]
+id = "balance-agrees-with-server"
+kind = "observation"
+params = { user = "Person" }
+reads = { display = { op = "browser.text", locator = { testid = "balance" } }, server = { op = "http.read", path = "/accounts/{user.id}", field = "/balance" } }
+compare = { left = "display", right = "server", equals = 0, scale = 2, prefix = "$" }
+
+[[operation]]
+id = "account-summary"
+kind = "state"
+phrase = "{user} is on Account Summary"
+params = { user = "Person" }
+checks = [{ call = "summary-visible" }, { call = "authenticated", user = "{user}" }, { call = "name-visible", user = "{user}" }, { call = "transfer-link-visible" }, { call = "activity-loaded" }, { call = "balance-agrees-with-server", user = "{user}" }, { call = "no-alert" }]
+
+[[operation]]
+id = "send-enabled"
+kind = "observation"
+read = { op = "browser.enabled", locator = { role = "button", name = "Send" } }
+compare = { equals = true }
+
+[[operation]]
+id = "transfer-screen"
+kind = "state"
+phrase = "{user} is on Transfer"
+params = { user = "Person" }
+checks = [{ call = "transfer-visible" }, { call = "send-enabled" }]
+
+[[operation]]
+id = "display-balance"
+kind = "observation"
+phrase = "{user} sees a balance of {amount}"
+params = { user = "Person", amount = "Money" }
+read = { op = "browser.text", locator = { testid = "balance" } }
+compare = { equals = "{amount}", scale = 2, prefix = "$" }
+
+[[operation]]
+id = "account-balance"
+kind = "observation"
+phrase = "{user} has a balance of {amount}"
+params = { user = "Person", amount = "Money" }
+read = { op = "http.read", path = "/accounts/{user.id}", field = "/balance" }
+compare = { equals = "{amount}" }
+
+[[operation]]
+id = "message"
+kind = "observation"
+phrase = "{user} sees {message}"
+params = { user = "Person", message = "quoted" }
+read = { op = "browser.text", locator = { role = "status" } }
+compare = { equals = "{message}" }
+
+[[operation]]
+id = "transaction-count"
+kind = "observation"
+phrase = "Recorded transactions total {count}"
+params = { count = "integer" }
+read = { op = "sqlite.read", sql = "SELECT count(*) FROM transfers" }
+compare = { equals = "{count}" }
+
+[[operation]]
+id = "fees"
+kind = "observation"
+phrase = "{user} was charged no additional fees"
+params = { user = "Person" }
+read = { op = "sqlite.read", sql = "SELECT coalesce(sum(fee),0) FROM transfers WHERE sender = ?", args = ["{user.id}"] }
+compare = { equals = 0 }
+

@@ -1,0 +1,24 @@
+{
+  "name": "pinball-runtime",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": "./index.ts",
+  "peerDependencies": {
+    "@playwright/test": "1.65.1"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "prepack": "node scripts/build.mjs"
+  },
+  "publishConfig": {
+    "exports": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "index.ts",
+    "LICENSE"
+  ]
+}

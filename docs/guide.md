@@ -1,0 +1,134 @@
+# Pinball language and integration guide
+
+## Author a scenario
+
+Tests begin with a JSON-quoted name. Names must be unique within a file.
+Use two spaces for block entries and four for matrix values. A blank line
+or a comment beginning with `#` can appear between entries. Within a quoted
+string, a hash is ordinary text.
+
+```text
+test "Export completed work"
+
+do Create task paperwork
+do Complete task paperwork
+expect Task paperwork is complete
+do Export the task list
+expect
+  The task export exists
+  The export contains paperwork
+```
+
+Each phrase resolves in its own context. Setup establishes prerequisites.
+Actions exercise the application interface. States run every named check.
+Each `expect` phrase binds one observation. Use `state` to invoke a state definition. An observation failure prevents
+later steps and reports each failed check in the block.
+
+A matrix goes before the first executable step. The initial dimensions are
+`browser` with `Chromium` and `Firefox`, and `appearance` with `light` and
+`dark`. Each row of the Cartesian product runs once. Browser operations
+without a matrix run in Chromium and light appearance. Browserless tests
+omit the browser dimension.
+
+## Define what a phrase means
+
+Add `[[operation]]` entries under `semantics/`. A definition without a phrase
+can be called by its ID. Give each ID a stable meaning so editing phrasing
+leaves composition and dependency queries intact.
+
+```toml
+[[operation]]
+id = "receipt-exists"
+kind = "observation"
+phrase = "The order receipt exists"
+read = { op = "fs.exists", path = "receipt.json" }
+compare = { equals = true }
+```
+
+To reuse a group of observations, define a state that calls them by ID.
+
+```toml
+[[operation]]
+id = "export-ready"
+kind = "state"
+phrase = "The export is ready"
+checks = [{ call = "receipt-exists" }]
+```
+
+Reference it with `state The export is ready`. Every observation in the
+state runs each time it appears.
+
+Use `params = { name = "quoted" }` to type a `{name}` placeholder. Each
+placeholder occupies one whitespace-delimited token or one JSON string.
+Built-ins are `string`, `quoted`, `integer`, `boolean`, and `decimal`
+(two fractional digits). Named types use `[types.Name]` with optional
+`pattern`, `prefix`, and `scale`, or `[types.Name.values]` for a map.
+Numerical values with a scale become integers in the smallest unit.
+A mapped value can expose fields such as `{user.id}`. A standalone
+placeholder keeps its type. References inside a string interpolate scalar
+values. Use constrained tokens for unescaped URL path segments and SQL
+parameters for values in queries.
+
+Definitions with potentially overlapping token shapes in the same kind
+are compiler errors. The check is conservative and also rejects overlaps
+whose parameter types might disambiguate them. Choose distinctive wording
+with stable literal tokens.
+
+An action or setup uses `steps`. A state uses `checks`. A call is an inline
+table with `call = "operation-id"` and one binding per target parameter.
+States call observations or other states. Setup composes setup operations. Actions can call other actions and
+observations in sequence. A failed observation stops subsequent actions.
+
+An observation uses either `read` or a map of named `reads`. Use `left` and
+`right` to select two named reads. The comparison operators are `equals`,
+`contains`, `matches`, and `greater_than`. Equality preserves value types.
+Set `scale` and optional `prefix` to normalize displayed decimal text to an
+integer. Set `timeout` in milliseconds to allow Playwright polling for
+eventually consistent evidence. Omit it for a single read.
+
+## Adapters
+
+| Adapter | Operations and arguments |
+| --- | --- |
+| Browser | `browser.goto` takes `path`. `browser.click`, `browser.fill`, `browser.select`, `browser.text`, `browser.attribute`, `browser.visible`, and `browser.enabled` take `locator`. Fill and select also take `value`, and attribute takes `name`. Setup can use `browser.cookie` with `name` and `value`. |
+| HTTP | `http.request` takes `path`, optional `method`, `headers`, JSON `body`, and expected `status` (default 200). `http.read` allows GET or HEAD with optional `result = "status"` or `"text"`, or JSON `field` as a JSON Pointer. Browser scenarios share cookies with the page. |
+| SQLite | `sqlite.exec` is a setup primitive. `sqlite.read` returns one scalar by default, or rows with `result = "rows"`. Both take `sql`, optional positional `args`, and optional `path` relative to the fixture directory. The default is `app.sqlite`. |
+| Filesystem | `fs.exists`, `fs.text`, `fs.size`, and `fs.modified` take a fixture-relative `path`. Modification time is in milliseconds. |
+
+A browser locator uses one of `role` with optional accessible `name`,
+`label`, `text`, `testid`, or `css`. Any can be nested under a `scope`
+locator. Accessible roles and labels are usually easiest to maintain.
+
+## Start the system under test
+
+Set `PINBALL_BASE_URL` for a running application, or set
+`fixture = "./app.mjs"` in `pinball.toml`. A fixture module exports
+`async start({ workDir })` and returns `{ baseURL, close }`. It runs once
+per Playwright attempt and can provision isolated application state under
+`workDir`. The runner calls `close` and cleans up the directory.
+See each example for a fixture module.
+
+Observations use read capabilities. SQLite also enforces a read-only
+connection and authorizer. HTTP observation endpoints must honor GET/HEAD
+semantics on the server. Fixtures are trusted application code.
+
+## Diagnose a failure
+
+Use `pinball vocabulary <query>` and `pinball vocabulary --used-by <id>`
+to find reuse and review the impact of a definition change. Use
+`pinball check` to find compiler errors and `pinball explain <file>` to
+inspect resolved operation IDs and evidence sources. Validate affected tests
+with `pinball run tests/ --affected <id>`.
+
+At runtime the reporter includes the behavioral and TOML locations and the
+observed values. `--json` emits JSON lines for test events. Playwright
+arguments can follow `--` on `pinball run`, for example `-- --workers=2`.
+Exit codes are 0 success, 1 behavioral failure, 2 compiler or usage error,
+and 3 infrastructure failure.
+
+Use synthetic data in source files. Source phrases and literal data are
+stored in generated IR and TypeScript. Set `PINBALL_REDACT_ENV` to a
+comma-separated list of environment variable names to scrub their values
+from the reporter. Raw Playwright screenshots and traces are opt-in via
+`PINBALL_UNSAFE_ARTIFACTS=1`. Enable this only with synthetic data because
+the artifacts can retain full browser and network contents.

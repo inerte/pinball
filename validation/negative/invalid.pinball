@@ -1,0 +1,2 @@
+test "Invalid type"
+do Create task bad/key

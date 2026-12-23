@@ -1,0 +1,6 @@
+[[operation]]
+id = "duplicate-create"
+kind = "action"
+phrase = "Create task {name}"
+params = { name = "TaskKey" }
+steps = [{ op = "http.request", method = "POST", path = "/tasks", body = { name = "{name}" } }]

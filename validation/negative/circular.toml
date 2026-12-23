@@ -1,0 +1,9 @@
+[[operation]]
+id = "circle-one"
+kind = "action"
+steps = [{ call = "circle-two" }]
+
+[[operation]]
+id = "circle-two"
+kind = "action"
+steps = [{ call = "circle-one" }]

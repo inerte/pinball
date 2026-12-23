@@ -1,0 +1,4 @@
+[[operation]]
+id = "invalid-state"
+kind = "state"
+checks = [{ call = "create", name = "test" }]

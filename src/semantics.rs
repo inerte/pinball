@@ -1,0 +1,697 @@
+use crate::language::{Phrase, Source};
+use anyhow::{Context, Result, bail};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    sync::LazyLock,
+};
+
+static SLOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\{([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*)\}").unwrap()
+});
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct File {
+    operation: Vec<toml::Spanned<Definition>>,
+    types: BTreeMap<String, Type>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Type {
+    values: Option<BTreeMap<String, Value>>,
+    prefix: Option<String>,
+    scale: Option<u32>,
+    pattern: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Definition {
+    id: String,
+    kind: String,
+    phrase: Option<String>,
+    #[serde(default)]
+    params: BTreeMap<String, String>,
+    #[serde(default)]
+    steps: Vec<Value>,
+    #[serde(default)]
+    checks: Vec<Value>,
+    read: Option<Value>,
+    reads: Option<BTreeMap<String, Value>>,
+    compare: Option<Value>,
+}
+struct Entry {
+    def: Definition,
+    source: Source,
+    pattern: Option<Regex>,
+    slots: Vec<String>,
+}
+#[derive(Default)]
+pub struct Vocabulary {
+    entries: BTreeMap<String, Entry>,
+    types: BTreeMap<String, Type>,
+}
+
+pub fn files(path: &Path, extension: &str) -> Result<Vec<std::path::PathBuf>> {
+    if path.is_file() {
+        if path.extension().is_some_and(|v| v == extension) {
+            return Ok(vec![path.into()]);
+        }
+        bail!("{}: expected .{extension}", path.display());
+    }
+    let mut result = vec![];
+    for entry in fs::read_dir(path).with_context(|| path.display().to_string())? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            result.extend(files(&entry.path(), extension)?);
+        } else if kind.is_file() && entry.path().extension().is_some_and(|v| v == extension) {
+            result.push(entry.path());
+        }
+    }
+    result.sort();
+    Ok(result)
+}
+fn pattern(phrase: &str) -> Result<(Regex, Vec<String>)> {
+    let mut expression = "^".to_string();
+    let mut slots = vec![];
+    // A parameter occupies one unquoted token or one JSON string.
+    for (index, token) in phrase.split_whitespace().enumerate() {
+        if index > 0 {
+            expression.push_str(r"[ \t]+");
+        }
+        if let Some(capture) = SLOT.captures(token).filter(|c| &c[0] == token) {
+            slots.push(capture[1].into());
+            expression.push_str(r#"("(?:[^"\\]|\\.)*"|[^"\s]+)"#);
+        } else {
+            if token.contains(['{', '}']) {
+                bail!("parameter must occupy a whole token: {token}");
+            }
+            expression.push_str(&regex::escape(token));
+        }
+    }
+    expression.push('$');
+    Ok((Regex::new(&expression)?, slots))
+}
+
+fn allowed(kind: &str, primitive: &str) -> bool {
+    match kind {
+        "setup" => matches!(
+            primitive,
+            "browser.goto" | "browser.cookie" | "http.request" | "sqlite.exec"
+        ),
+        "action" => matches!(
+            primitive,
+            "browser.goto" | "browser.click" | "browser.fill" | "browser.select" | "http.request"
+        ),
+        "observation" => matches!(
+            primitive,
+            "browser.text"
+                | "browser.attribute"
+                | "browser.visible"
+                | "browser.enabled"
+                | "http.read"
+                | "sqlite.read"
+                | "fs.exists"
+                | "fs.text"
+                | "fs.size"
+                | "fs.modified"
+        ),
+        _ => false,
+    }
+}
+
+impl Vocabulary {
+    pub fn has_operation(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    pub fn load(root: &Path) -> Result<Self> {
+        let mut vocab = Self::default();
+        for path in files(&root.join("semantics"), "toml")? {
+            let input = fs::read_to_string(&path)?;
+            let file: File = toml::from_str(&input).with_context(|| path.display().to_string())?;
+            for (name, ty) in file.types {
+                if let Some(p) = &ty.pattern {
+                    Regex::new(&format!("^(?:{p})$"))?;
+                }
+                if ty.scale.is_some_and(|n| n > 9) || vocab.types.insert(name.clone(), ty).is_some()
+                {
+                    bail!("invalid or duplicate type {name}");
+                }
+            }
+            for item in file.operation {
+                let span = item.span();
+                let source = Source {
+                    file: path.strip_prefix(root)?.to_string_lossy().into(),
+                    start: span.start,
+                    end: span.end,
+                    line: input[..span.start].bytes().filter(|b| *b == b'\n').count() + 1,
+                    column: input[..span.start]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap()
+                        .chars()
+                        .count()
+                        + 1,
+                };
+                let def = item.into_inner();
+                let (pattern, slots) = if let Some(p) = &def.phrase {
+                    let (pattern, slots) = pattern(p).with_context(|| source.to_string())?;
+                    let names: BTreeSet<_> = slots.iter().collect();
+                    if p.trim().is_empty()
+                        || names.len() != slots.len()
+                        || !names.into_iter().eq(def.params.keys())
+                    {
+                        bail!("{source}: phrase parameters must match declared parameters exactly");
+                    }
+                    (Some(pattern), slots)
+                } else {
+                    (None, vec![])
+                };
+                let id = def.id.clone();
+                if vocab
+                    .entries
+                    .insert(
+                        id.clone(),
+                        Entry {
+                            def,
+                            source,
+                            pattern,
+                            slots,
+                        },
+                    )
+                    .is_some()
+                {
+                    bail!("duplicate ID {id}");
+                }
+            }
+        }
+        vocab.validate()?;
+        Ok(vocab)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut complete = BTreeSet::new();
+        for (id, entry) in &self.entries {
+            let def = &entry.def;
+            for ty in def.params.values() {
+                if !matches!(
+                    ty.as_str(),
+                    "string" | "quoted" | "integer" | "boolean" | "decimal"
+                ) && !self.types.contains_key(ty)
+                {
+                    bail!("{}: unknown parameter type {ty}", entry.source);
+                }
+            }
+            // Conservative structural overlap detection prevents order-dependent definitions.
+            if let Some(phrase) = &def.phrase {
+                for other in self.entries.range(..id.clone()).map(|(_, e)| e) {
+                    if def.kind != other.def.kind {
+                        continue;
+                    }
+                    if let Some(candidate) = &other.def.phrase {
+                        let a: Vec<_> = phrase.split_whitespace().collect();
+                        let b: Vec<_> = candidate.split_whitespace().collect();
+                        if a.len() == b.len()
+                            && a.iter()
+                                .zip(b)
+                                .all(|(x, y)| *x == y || SLOT.is_match(x) || SLOT.is_match(y))
+                        {
+                            bail!(
+                                "{}: ambiguous phrase {id} overlaps {} ({})",
+                                entry.source,
+                                other.def.id,
+                                other.source
+                            );
+                        }
+                    }
+                }
+            }
+            self.visit(id, &mut BTreeSet::new(), &mut complete)?;
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &self,
+        id: &str,
+        active: &mut BTreeSet<String>,
+        complete: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        if complete.contains(id) {
+            return Ok(());
+        }
+        let entry = self
+            .entries
+            .get(id)
+            .with_context(|| format!("missing semantic definition {id}"))?;
+        if !active.insert(id.into()) {
+            return Err(crate::diagnostic::error(
+                "SEMANTIC_CYCLE",
+                format!("{}: circular dependency involving {id}", entry.source),
+            ));
+        }
+        let def = &entry.def;
+        let valid = match def.kind.as_str() {
+            "action" | "setup" => {
+                !def.steps.is_empty()
+                    && def.checks.is_empty()
+                    && def.compare.is_none()
+                    && def.read.is_none()
+                    && def.reads.is_none()
+            }
+            "state" => {
+                !def.checks.is_empty()
+                    && def.steps.is_empty()
+                    && def.compare.is_none()
+                    && def.read.is_none()
+                    && def.reads.is_none()
+            }
+            "observation" => {
+                def.checks.is_empty()
+                    && def.steps.is_empty()
+                    && (def.read.is_some() ^ def.reads.is_some())
+                    && def.compare.is_some()
+            }
+            _ => false,
+        };
+        if !valid {
+            bail!("{}: invalid implementation for {id}", entry.source);
+        }
+        for step in def.steps.iter().chain(&def.checks) {
+            if let Some(next) = step["call"].as_str() {
+                let target = self
+                    .entries
+                    .get(next)
+                    .with_context(|| format!("{}: missing definition {next}", entry.source))?;
+                let compatible = target.def.kind == def.kind
+                    || (matches!(def.kind.as_str(), "state" | "action")
+                        && target.def.kind == "observation");
+                if !compatible {
+                    bail!("{}: capability violation calling {next}", entry.source);
+                }
+                let args = step.as_object().unwrap();
+                if !args
+                    .keys()
+                    .filter(|key| key.as_str() != "call")
+                    .eq(target.def.params.keys())
+                {
+                    bail!("{}: incorrect bindings for {next}", entry.source);
+                }
+                for (name, ty) in &target.def.params {
+                    if let Some(s) = args[name]
+                        .as_str()
+                        .and_then(|v| v.strip_prefix('{'))
+                        .and_then(|v| v.strip_suffix('}'))
+                        .filter(|v| !v.contains('.'))
+                        && def.params.get(s) != Some(ty)
+                    {
+                        bail!(
+                            "{}: incompatible binding {s} to {next}.{name}",
+                            entry.source
+                        );
+                    }
+                }
+                self.visit(next, active, complete)?;
+            } else {
+                validate_primitive(&def.kind, step).with_context(|| entry.source.to_string())?;
+            }
+            validate_refs(step, &def.params).with_context(|| entry.source.to_string())?;
+        }
+        for read in def
+            .read
+            .iter()
+            .chain(def.reads.iter().flat_map(|x| x.values()))
+        {
+            validate_primitive("observation", read).with_context(|| entry.source.to_string())?;
+            validate_refs(read, &def.params).with_context(|| entry.source.to_string())?;
+        }
+        if let Some(compare) = &def.compare {
+            if let Some(reads) = &def.reads {
+                let left = compare
+                    .get("left")
+                    .and_then(Value::as_str)
+                    .unwrap_or("actual");
+                if !reads.contains_key(left)
+                    || compare.get("right").is_some_and(|right| {
+                        !right.as_str().is_some_and(|name| reads.contains_key(name))
+                    })
+                {
+                    bail!(
+                        "{}: comparison references an unknown named read",
+                        entry.source
+                    );
+                }
+            } else if compare.get("right").is_some()
+                || compare.get("left").is_some_and(|left| left != "actual")
+            {
+                bail!(
+                    "{}: single reads expose only the actual value",
+                    entry.source
+                );
+            }
+            if compare
+                .get("scale")
+                .is_some_and(|scale| scale.as_u64().is_none_or(|n| n > 9))
+            {
+                bail!(
+                    "{}: comparison scale must be between zero and nine",
+                    entry.source
+                );
+            }
+            validate_refs(compare, &def.params)?;
+            if !compare.as_object().is_some_and(|c| {
+                ["equals", "contains", "matches", "greater_than"]
+                    .iter()
+                    .filter(|k| c.contains_key(**k))
+                    .count()
+                    == 1
+            }) {
+                bail!("{}: comparison requires exactly one operator", entry.source);
+            }
+        }
+        active.remove(id);
+        complete.insert(id.into());
+        Ok(())
+    }
+
+    fn value(&self, ty: &str, token: &str) -> Result<Value> {
+        let quoted = token.starts_with('"');
+        let value = if quoted {
+            serde_json::from_str::<String>(token)?
+        } else {
+            token.to_string()
+        };
+        match ty {
+            "string" => Ok(json!(value)),
+            "quoted" if quoted => Ok(json!(value)),
+            "quoted" => bail!("expected a quoted string"),
+            "integer" => decimal(&value, 0),
+            "decimal" => decimal(&value, 2),
+            "boolean" => Ok(json!(value.parse::<bool>()?)),
+            _ => {
+                let spec = &self.types[ty];
+                if let Some(values) = &spec.values {
+                    return values
+                        .get(&value)
+                        .cloned()
+                        .context("unknown vocabulary value");
+                }
+                let value = if let Some(prefix) = &spec.prefix {
+                    value
+                        .strip_prefix(prefix)
+                        .context("missing required prefix")?
+                } else {
+                    &value
+                };
+                if let Some(p) = &spec.pattern
+                    && !Regex::new(&format!("^(?:{p})$"))?.is_match(value)
+                {
+                    bail!("value does not satisfy constraint");
+                }
+                if let Some(scale) = spec.scale {
+                    decimal(value, scale)
+                } else {
+                    Ok(json!(value))
+                }
+            }
+        }
+    }
+
+    pub fn resolve(&self, kind: &str, phrase: &Phrase) -> Result<Value> {
+        let tokens: BTreeSet<_> = phrase.text.split_whitespace().collect();
+        let mut suggestions = vec![];
+        let mut invalid = vec![];
+        for entry in self.entries.values().filter(|e| e.def.kind == kind) {
+            let Some(regex) = &entry.pattern else {
+                continue;
+            };
+            if let Some(captures) = regex.captures(&phrase.text) {
+                let args = entry
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        self.value(&entry.def.params[name], &captures[i + 1])
+                            .with_context(|| format!("{name} ({})", entry.def.params[name]))
+                            .map(|v| (name.clone(), v))
+                    })
+                    .collect::<Result<Map<_, _>>>();
+                match args {
+                    Ok(args) => return self.expand(entry, &args, &phrase.source),
+                    Err(error) => invalid.push(format!("{}: {error:#}", entry.def.id)),
+                }
+            }
+            let pattern = entry.def.phrase.as_deref().unwrap();
+            let score = pattern
+                .split_whitespace()
+                .filter(|word| tokens.contains(word))
+                .count();
+            if score > 0 {
+                suggestions.push((score, &entry.def.id, pattern));
+            }
+        }
+        if !invalid.is_empty() {
+            return Err(crate::diagnostic::error(
+                "INVALID_PARAMETER",
+                format!(
+                    "{}: invalid parameter: {}",
+                    phrase.source,
+                    invalid.join("; ")
+                ),
+            ));
+        }
+        suggestions.sort();
+        let choices = suggestions
+            .iter()
+            .rev()
+            .take(3)
+            .map(|(_, id, pattern)| format!("{id} ({pattern})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(crate::diagnostic::error(
+            "UNKNOWN_PHRASE",
+            format!(
+                "{}: unknown semantic phrase {:?}{}",
+                phrase.source,
+                phrase.text,
+                if choices.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nPossible definitions: {choices}")
+                }
+            ),
+        ))
+    }
+
+    fn expand(&self, entry: &Entry, args: &Map<String, Value>, origin: &Source) -> Result<Value> {
+        let def = &entry.def;
+        let mut children = vec![];
+        for step in def.steps.iter().chain(&def.checks) {
+            let step = substitute(step, args).with_context(|| entry.source.to_string())?;
+            if let Some(id) = step["call"].as_str() {
+                let mut bindings = step.as_object().unwrap().clone();
+                bindings.remove("call");
+                children.push(self.expand(&self.entries[id], &bindings, origin)?);
+            } else {
+                children.push(json!({"primitive":step,"source":entry.source,"origin":origin}));
+            }
+        }
+        let read = def.read.as_ref().map(|v| substitute(v, args)).transpose()?;
+        let reads = def
+            .reads
+            .as_ref()
+            .map(|v| substitute(&json!(v), args))
+            .transpose()?;
+        let compare = def
+            .compare
+            .as_ref()
+            .map(|v| substitute(v, args))
+            .transpose()?;
+        Ok(
+            json!({"id":def.id,"kind":def.kind,"source":entry.source,"origin":origin,
+            "arguments":args,"children":children,"read":read,"reads":reads,"compare":compare}),
+        )
+    }
+
+    pub fn list(&self, query: &str) -> Vec<Value> {
+        self.entries.values().filter(|e| format!("{} {}", e.def.id, e.def.phrase.as_deref().unwrap_or("")).to_lowercase().contains(&query.to_lowercase()))
+            .map(|e| json!({"id":e.def.id,"kind":e.def.kind,"phrase":e.def.phrase,"params":e.def.params,"source":e.source,
+                "calls":e.def.steps.iter().chain(&e.def.checks).filter_map(|v| v["call"].as_str()).collect::<Vec<_>>() })).collect()
+    }
+}
+
+fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
+    let op = value["op"].as_str().context("missing primitive op")?;
+    if !allowed(kind, op) {
+        bail!("capability violation: {kind} cannot use {op}");
+    }
+    if op == "http.read" && !matches!(value["method"].as_str().unwrap_or("GET"), "GET" | "HEAD") {
+        bail!("http.read requires GET or HEAD");
+    }
+    let required: &[&str] = match op {
+        "browser.goto" | "http.read" | "http.request" | "fs.exists" | "fs.text" | "fs.size"
+        | "fs.modified" => &["path"],
+        "browser.cookie" => &["name", "value"],
+        "browser.fill" | "browser.select" => &["locator", "value"],
+        "browser.attribute" => &["locator", "name"],
+        "sqlite.exec" | "sqlite.read" => &["sql"],
+        _ => &["locator"],
+    };
+    for key in required {
+        if value.get(*key).is_none() {
+            bail!("{op} requires {key}");
+        }
+    }
+    if op.starts_with("sqlite.") && SLOT.is_match(value["sql"].as_str().unwrap_or_default()) {
+        bail!("use bound SQL parameters");
+    }
+    Ok(())
+}
+
+fn validate_refs(v: &Value, params: &BTreeMap<String, String>) -> Result<()> {
+    match v {
+        Value::String(s) => {
+            for cap in SLOT.captures_iter(s) {
+                let name = cap[1].split('.').next().unwrap();
+                if !params.contains_key(name) {
+                    bail!("unknown binding {name}");
+                }
+            }
+        }
+        Value::Array(xs) => {
+            for x in xs {
+                validate_refs(x, params)?;
+            }
+        }
+        Value::Object(xs) => {
+            for x in xs.values() {
+                validate_refs(x, params)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn decimal(text: &str, scale: u32) -> Result<Value> {
+    let (negative, digits) = text.strip_prefix('-').map_or((false, text), |t| (true, t));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || fraction.len() > scale as usize
+        || (digits.contains('.') && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        bail!("invalid fixed-point value");
+    }
+    let mut n = whole
+        .parse::<i64>()?
+        .checked_mul(10_i64.pow(scale))
+        .context("number too large")?;
+    if !fraction.is_empty() {
+        n = n
+            .checked_add(fraction.parse::<i64>()? * 10_i64.pow(scale - fraction.len() as u32))
+            .context("number too large")?;
+    }
+    if n > 9_007_199_254_740_991 {
+        bail!("number outside safe integer range");
+    }
+    Ok(json!(if negative { -n } else { n }))
+}
+
+fn substitute(value: &Value, bindings: &Map<String, Value>) -> Result<Value> {
+    let get = |path: &str| -> Result<&Value> {
+        let mut parts = path.split('.');
+        let mut v = bindings
+            .get(parts.next().unwrap())
+            .with_context(|| format!("unknown binding {path}"))?;
+        for part in parts {
+            v = v
+                .get(part)
+                .with_context(|| format!("unknown binding field {path}"))?;
+        }
+        Ok(v)
+    };
+    Ok(match value {
+        Value::String(s) => {
+            let mut result = String::new();
+            let mut end = 0;
+            for capture in SLOT.captures_iter(s) {
+                let m = capture.get(0).unwrap();
+                let v = get(&capture[1])?;
+                if m.as_str() == s {
+                    return Ok(v.clone());
+                }
+                result.push_str(&s[end..m.start()]);
+                if let Some(string) = v.as_str() {
+                    result.push_str(string);
+                } else if v.is_number() || v.is_boolean() {
+                    result.push_str(&v.to_string());
+                } else {
+                    bail!("cannot interpolate compound binding {}", &capture[1]);
+                }
+                end = m.end();
+            }
+            result.push_str(&s[end..]);
+            json!(result)
+        }
+        Value::Array(xs) => Value::Array(
+            xs.iter()
+                .map(|x| substitute(x, bindings))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Object(xs) => Value::Object(
+            xs.iter()
+                .map(|(k, v)| Ok((k.clone(), substitute(v, bindings)?)))
+                .collect::<Result<_>>()?,
+        ),
+        _ => value.clone(),
+    })
+}
+
+#[test]
+fn money_is_a_generic_safe_scaled_integer() {
+    assert_eq!(decimal("25", 2).unwrap(), json!(2500));
+    assert_eq!(decimal("-0.01", 2).unwrap(), json!(-1));
+    assert!(decimal("1.001", 2).is_err());
+    assert!(decimal("9007199254740992", 0).is_err());
+}
+
+#[test]
+fn phrase_tokens_accept_quoted_whitespace() {
+    let (matcher, slots) = pattern("Find {name} here").unwrap();
+    assert_eq!(slots, ["name"]);
+    assert_eq!(
+        &matcher.captures("Find \"two words\" here").unwrap()[1],
+        "\"two words\""
+    );
+    assert!(matcher.captures("Find two words here").is_none());
+    assert!(pattern("Find #{name}").is_err());
+}
+
+#[test]
+fn observational_capabilities_reject_mutation_and_dynamic_sql() {
+    assert!(validate_primitive("observation", &json!({"op":"browser.goto","path":"/"})).is_err());
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"http.read","method":"POST","path":"/"})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"sqlite.read","sql":"SELECT {a}"})
+        )
+        .is_err()
+    );
+}

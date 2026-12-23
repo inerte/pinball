@@ -1,0 +1,63 @@
+# Task vocabulary uses only HTTP and filesystem primitives.
+[types.TaskKey]
+pattern = "[A-Za-z0-9-]+"
+
+[[operation]]
+id = "create"
+kind = "action"
+phrase = "Create task {name}"
+params = { name = "TaskKey" }
+steps = [{ op = "http.request", path = "/tasks", method = "POST", body = { name = "{name}" } }]
+
+[[operation]]
+id = "complete"
+kind = "action"
+phrase = "Complete task {name}"
+params = { name = "TaskKey" }
+steps = [{ op = "http.request", path = "/tasks/{name}/complete", method = "POST" }]
+
+[[operation]]
+id = "export"
+kind = "action"
+phrase = "Export the task list"
+steps = [{ op = "http.request", path = "/export", method = "POST" }]
+
+[[operation]]
+id = "is-complete"
+kind = "observation"
+phrase = "Task {name} is complete"
+params = { name = "TaskKey" }
+read = { op = "http.read", path = "/tasks/{name}", field = "/done" }
+compare = { equals = true }
+
+[[operation]]
+id = "export-exists"
+kind = "observation"
+phrase = "The task export exists"
+read = { op = "fs.exists", path = "tasks.json" }
+compare = { equals = true }
+
+[[operation]]
+id = "export-contains"
+kind = "observation"
+phrase = "The export contains {name}"
+params = { name = "TaskKey" }
+read = { op = "fs.text", path = "tasks.json" }
+compare = { contains = "{name}" }
+
+# Additional vocabulary uses the existing HTTP primitives.
+[[operation]]
+id = "archive"
+kind = "action"
+phrase = "Archive task {name}"
+params = { name = "TaskKey" }
+steps = [{ op = "http.request", path = "/tasks/{name}/archive", method = "POST" }]
+
+[[operation]]
+id = "is-archived"
+kind = "observation"
+phrase = "Task {name} is archived"
+params = { name = "TaskKey" }
+read = { op = "http.read", path = "/tasks/{name}", field = "/archived" }
+compare = { equals = true }
+

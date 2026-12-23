@@ -1,0 +1,5 @@
+test "Independent failures"
+expect
+  The task export exists
+  The export contains paperwork
+do Create task paperwork
