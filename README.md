@@ -38,7 +38,7 @@ projects, retries, and traces.
 
 ## Run your first scenario
 
-Use stable Rust, Node.js 26, and pnpm 12. Start with the browserless
+Use stable Rust, Node.js 24 or later, and pnpm 12. Start with the browserless
 [task export example](examples/tasks/tests/export.pinball).
 
 ```sh
