@@ -1,28 +1,36 @@
-import { test as base, expect, type Page } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { createHash } from 'node:crypto';
+import { test as base, expect, chromium, type Browser, type Page } from '@playwright/test';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { relative, resolve, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync, constants } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import type { Reporter as PlaywrightReporter, TestResult } from '@playwright/test/reporter';
+import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@playwright/test/reporter';
 
 type Data = Record<string, any>;
-type Context = { workDir: string; baseURL?: string; page?: Page };
+type Context = { workDir: string; baseURL?: string; page?: Page; isolated?: boolean; httpURL?: string; guestAdapter?: string };
 type Check = () => Promise<void>;
+
+const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
+const redactions = runOptions.redactFile
+  ? readFileSync(runOptions.redactFile, 'utf8').split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length)
+  : [];
 
 export const test = base.extend<{ pinball: Context }>({
   pinball: async ({}, use) => {
     const workDir = await realpath(await mkdtemp(join(tmpdir(), 'pinball-')));
-    let fixture: { baseURL?: string; close?: () => Promise<void> } | undefined;
+    let fixture: { isolated?: boolean; baseURL?: string; close?: () => Promise<void> } | undefined;
     try {
       const file = process.env.PINBALL_FIXTURE;
       if (file) {
         const module = await import(pathToFileURL(resolve(process.env.PINBALL_ROOT!, file)).href);
         fixture = await module.start({ workDir });
       }
-      await use({ workDir, baseURL: fixture?.baseURL ?? process.env.PINBALL_BASE_URL });
+      await use({ workDir, baseURL: fixture?.baseURL ?? runOptions.baseURL, isolated: fixture?.isolated === true && !!fixture.baseURL });
     } finally {
       try { await fixture?.close?.(); } finally { await rm(workDir, { recursive: true, force: true }); }
     }
@@ -30,10 +38,22 @@ export const test = base.extend<{ pinball: Context }>({
 });
 
 function redact(value: string): string {
-  const keys = (process.env.PINBALL_REDACT_ENV ?? '').split(',');
-  const secrets = keys.map(key => process.env[key]).filter((v): v is string => !!v).sort((a,b) => b.length-a.length);
-  for (const secret of secrets) value = value.replaceAll(secret, '[REDACTED]');
+  for (const secret of redactions) value = value.replaceAll(secret, '[REDACTED]');
   return value;
+}
+
+function errorDetail(error: unknown): string {
+  const cause = error instanceof Error && error.cause instanceof Error ? '\n' + error.cause.message : '';
+  const message = redact((error instanceof Error ? error.message : String(error)) + cause)
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+  return message.replace(/https?:\/\/[^\s"'<>]+/g, value => {
+    try {
+      const url = new URL(value);
+      return url.origin + url.pathname;
+    } catch {
+      return '[URL]';
+    }
+  }).slice(0, 1600);
 }
 
 function safe(value: unknown): string {
@@ -86,9 +106,11 @@ async function http(ctx: Context, p: Data, observation: boolean): Promise<unknow
   const method = p.method ?? 'GET';
   if (observation && !['GET','HEAD'].includes(method)) throw new Error('Unsafe observation method');
   const options = { method, headers:p.headers, data:p.body, maxRedirects:0, timeout: p.timeout ?? 2000 };
+  const target = new URL(p.path, ctx.httpURL ?? ctx.baseURL).href;
+  if (ctx.httpURL && new URL(target).origin !== ctx.httpURL) throw new Error("HTTP operation targets an external origin");
   const response = ctx.page
-    ? await ctx.page.request.fetch(url(ctx,p.path), options)
-    : await fetch(url(ctx,p.path), {
+    ? await ctx.page.request.fetch(target, options)
+    : await fetch(target, {
         method, headers: { ...(p.body === undefined ? {} : { 'content-type':'application/json' }), ...p.headers },
         body:p.body === undefined ? undefined : JSON.stringify(p.body), redirect:'manual',
         signal:AbortSignal.timeout(options.timeout),
@@ -109,7 +131,19 @@ async function http(ctx: Context, p: Data, observation: boolean): Promise<unknow
   }
 }
 
+async function guestOperation(endpoint: string, operation: Data): Promise<unknown> {
+  const response = await fetch(endpoint + '/operation', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(operation),
+    signal: AbortSignal.timeout(operation.timeout ?? 3000),
+  });
+  if (!response.ok) throw new Error('Guest adapter operation failed');
+  return (await response.json()).value;
+}
+
 async function sqlite(ctx: Context, p: Data, readOnly: boolean): Promise<unknown> {
+  if (ctx.guestAdapter) return guestOperation(ctx.guestAdapter, p);
   const db = new DatabaseSync(await workPath(ctx, p.path ?? 'app.sqlite'), { readOnly });
   try {
     if (readOnly) {
@@ -141,8 +175,9 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
         case 'browser.select': await locator(ctx.page!,p.locator).selectOption(String(p.value)); break;
         default: throw new Error('Unsupported mutation');
       }
-    } catch {
-      throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')');
+    } catch (error) {
+      const detail = p.op === 'browser.goto' ? '\n' + errorDetail(error) : '';
+      throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')' + detail);
     }
   });
 }
@@ -155,6 +190,7 @@ async function read(ctx: Context, p: Data): Promise<unknown> {
     case 'fs.text':
     case 'fs.size':
     case 'fs.modified': {
+      if (ctx.guestAdapter) return guestOperation(ctx.guestAdapter, p);
       const path = await workPath(ctx,p.path);
       if (p.op === 'fs.text') return readFile(path,'utf8');
       try {
@@ -225,6 +261,216 @@ export async function observe(ctx: Context, n: Data): Promise<void> {
   });
 }
 
+type BranchStep = {
+  name: string;
+  signature: string;
+  run: (ctx: Context) => Promise<void>;
+};
+
+export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Context) => Promise<void>) {
+  const config = JSON.parse(process.env.PINBALL_QEMU_CONFIG!);
+  const project = test.info().project;
+  const worker = spawn('python3', [config.program], { stdio: ['pipe', 'pipe', 'inherit'] });
+  worker.stdin.on('error', () => {});
+  let spawnError: Error | undefined;
+  worker.on('error', (error: Error) => { spawnError = error; });
+  const exited = new Promise<void>(resolveExit => worker.once('close', () => resolveExit()));
+  const lines = createInterface({ input: worker.stdout })[Symbol.asyncIterator]();
+  worker.stdin.write(JSON.stringify(config) + '\n');
+  let hostBrowser: Browser | undefined;
+  const request = async (command: string, data: Data = {}) => {
+    worker.stdin.write(JSON.stringify({ command, ...data }) + '\n');
+    const line = await lines.next();
+    if (line.done) throw spawnError ?? new Error('QEMU worker exited before replying');
+    const response = JSON.parse(line.value);
+    if (response.error) throw new Error(response.error);
+    return response.result;
+  };
+
+  const diagnostics = runOptions.qemuDiagnostics && runOptions.unsafeArtifacts;
+  const startupError = async (stage: string, cause: unknown) => {
+    let tail = '';
+    if (diagnostics) {
+      try {
+        const serial = await request('serial-tail');
+        if (serial) tail = '\nGuest serial tail:\n' + redact(serial).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+      } catch {
+        // The worker might already have exited.
+      }
+    }
+    return new Error(stage + ': ' + errorDetail(cause) + tail);
+  };
+
+  const reconnect = async (key: string | null): Promise<Context> => {
+    await hostBrowser?.close();
+    hostBrowser = undefined;
+    let endpoint;
+    try {
+      endpoint = await request('boot', { key });
+    } catch (error) {
+      throw await startupError(key ? 'QEMU snapshot restore failed' : 'QEMU boot failed', error);
+    }
+    const deadline = Date.now() + config.timeout_seconds * 1000;
+    let error: unknown;
+    let stage = "Chromium/CDP unavailable";
+    while (Date.now() < deadline) {
+      try {
+        stage = 'Chromium/CDP unavailable';
+        const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
+        if (!response.ok) throw new Error('CDP endpoint returned HTTP ' + response.status);
+        const info = await response.json();
+        if (!info.Browser?.includes(config.browser_version)) {
+          throw new Error('Chromium build does not match the configured browser version');
+        }
+        hostBrowser = await chromium.connectOverCDP(endpoint.cdp, { noDefaults: true, timeout: 5000 });
+        const contexts = hostBrowser.contexts();
+        const pages = contexts[0]?.pages() ?? [];
+        if (contexts.length !== 1 || pages.length !== 1) {
+          throw new Error('The QEMU provider requires one Chromium context with one page');
+        }
+        const page = pages[0];
+        if (!key) await page.emulateMedia({ colorScheme: project.use.colorScheme ?? 'light' });
+        if (config.ready_path) {
+          stage = 'Guest application readiness failed';
+          const ready = await fetch(endpoint.http + config.ready_path, { signal: AbortSignal.timeout(1000) });
+          if (!ready.ok) throw new Error('Readiness endpoint returned HTTP ' + ready.status);
+        }
+        if (endpoint.adapter) {
+          stage = 'Guest adapter readiness failed';
+          const ready = await fetch(endpoint.adapter + '/health', { signal: AbortSignal.timeout(1000) });
+          if (!ready.ok) throw new Error('Guest adapter readiness failed');
+        }
+        if (key && config.restore_path) {
+          stage = 'Guest restore validation failed';
+          const validation = await page.request.get(endpoint.http + config.restore_path, { timeout: 1000, maxRedirects: 0 });
+          try {
+            if (!validation.ok()) throw new Error('Guest rejected restored application state');
+          } finally { await validation.dispose(); }
+        }
+        return { workDir: '', page, baseURL: 'http://127.0.0.1:' + config.app_port, httpURL: endpoint.http, guestAdapter: endpoint.adapter };
+      } catch (cause) {
+        error = cause;
+        await hostBrowser?.close();
+        hostBrowser = undefined;
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+    }
+    const exit = await request('guest-exit').catch(() => null);
+    if (typeof exit === 'number') {
+      throw await startupError('QEMU exited before guest readiness', new Error('Exit status ' + exit));
+    }
+    throw await startupError(stage, error);
+  };
+
+  let parent: string | null = null;
+  // Paths and runner policy only affect where and how a compatible guest runs.
+  const identity = {
+    compatibility: config.identity,
+    boot: config.kernel_args,
+    memory_mib: config.memory_mib,
+    cpus: config.cpus,
+    browser_version: config.browser_version,
+    app_port: config.app_port,
+    cdp_port: config.cdp_port,
+    guest_adapter_port: config.guest_adapter_port,
+    quiesce_path: config.quiesce_path,
+  };
+  const entries = branches.map(branch => {
+    const key: string = createHash('sha256').update(JSON.stringify({
+      parent, definition: branch.signature, identity, project: project.name,
+    })).digest('hex');
+    const entry = {
+      name: branch.name, parent, key,
+      fingerprints: {
+        branch: createHash('sha256').update(branch.signature).digest('hex'),
+        environment: createHash('sha256').update(JSON.stringify(identity)).digest('hex'),
+        project: project.name,
+      },
+    };
+    parent = key;
+    return entry;
+  });
+  try {
+    const lookup = await request('lookup', { entries });
+    if (lookup.failure) {
+      test.info().annotations.push({ type: 'pinball-blocked', description: lookup.failure });
+      test.skip(true, 'Blocked by failed branch ' + lookup.failure);
+      return;
+    }
+    let ctx: Context | undefined;
+    let start = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (!lookup.hits.includes(entries[i].key)) continue;
+      try {
+        const started = performance.now();
+        ctx = await reconnect(entries[i].key);
+        await test.step('Restore cached branch ' + entries[i].name, async () => {
+          await test.info().attach('restore timing', {
+            body: JSON.stringify({ duration_ms: performance.now() - started }),
+            contentType: 'application/json',
+          });
+        });
+        start = i;
+        break;
+      } catch {
+        await test.step('Invalidated cached branch ' + entries[i].name, async () => {});
+      }
+    }
+    for (let i = start + 1; i < branches.length; i++) {
+      const estimate = await request('estimate', { key: entries[i].key });
+      if (estimate.estimated_bytes !== null) {
+        const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(2) + ' GiB';
+        const warning = estimate.estimated_bytes > estimate.remaining_quota_bytes
+          ? ' may exceed quota'
+          : '';
+        await test.step(redact(
+          'Snapshot estimate for ' + branches[i].name + warning + ': ' + gib(estimate.estimated_bytes)
+          + ' based on ' + estimate.basis + ', ' + gib(estimate.remaining_quota_bytes) + ' available (advisory)'
+        ), async () => {});
+      }
+      ctx ??= await reconnect(null);
+      try {
+        const active = ctx;
+        await test.step('Create snapshot ' + branches[i].name, async () => {
+          await branches[i].run(active);
+          if (config.quiesce_path) {
+            const response = await active.page!.request.post(active.httpURL + config.quiesce_path, {
+              timeout: config.timeout_seconds * 1000, maxRedirects: 0,
+            });
+            try {
+              if (!response.ok()) throw new Error('Guest rejected snapshot preparation');
+            } finally { await response.dispose(); }
+          }
+          await hostBrowser?.close();
+          hostBrowser = undefined;
+          await request('save', { key: entries[i].key });
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('PINBALL_FAILURE:')) {
+          await request('failed', entries[i]);
+        }
+        throw error;
+      }
+      ctx = await reconnect(entries[i].key);
+    }
+    await request('unlock');
+    await leaf(ctx ?? await reconnect(null));
+  } finally {
+    try { await hostBrowser?.close(); }
+    finally {
+      worker.stdin.end();
+      await exited;
+    }
+  }
+}
+
+export async function replayBranch(ctx: Context, name: string, setup: Check): Promise<void> {
+  if (!ctx.isolated) {
+    throw new Error('Branch replay requires a fixture with an independent baseURL and isolated: true');
+  }
+  await test.step(redact('Replay branch ' + name), setup);
+}
+
 export async function verify(label: string, checks: Check[]): Promise<void> {
   await test.step(redact(label), async () => {
     const failures: string[] = [];
@@ -245,13 +491,18 @@ export async function sequence(label: string, actions: Check[]): Promise<void> {
 export class Reporter implements PlaywrightReporter {
   private behavioralFailure = false;
   private infrastructureFailure = false;
+  onStepBegin(_test: unknown, _result: TestResult, step: TestStep) {
+    if (step.title.startsWith('Snapshot estimate for ')) {
+      console.error(redact(step.title));
+    }
+  }
   onError(error: { message?: string }) {
     this.infrastructureFailure = true;
     this.emit({ type:'error', message:redact(error.message ?? 'Playwright infrastructure error') });
   }
-  onTestEnd(testCase: { title: string; parent: { project(): { name: string } | undefined } }, result: TestResult) {
+  onTestEnd(testCase: { title: string; annotations: { type: string; description?: string }[]; parent: { project(): { name: string } | undefined } }, result: TestResult) {
     const steps = result.steps.filter(step => step.category === 'test.step').map(function summarize(step): Data {
-      return { title:redact(step.title), passed:!step.error, children:step.steps.filter(s => s.category === 'test.step').map(summarize) };
+      return { title:redact(step.title), duration_ms:step.duration, passed:!step.error, children:step.steps.filter(s => s.category === 'test.step').map(summarize) };
     });
     const environment = testCase.parent.project()?.name;
     const errors = result.errors.map(e => redact(e.message ?? 'Execution failed'));
@@ -259,8 +510,10 @@ export class Reporter implements PlaywrightReporter {
       if (result.status === 'failed' && errors.some(message => message.includes('PINBALL_FAILURE:'))) this.behavioralFailure = true;
       else this.infrastructureFailure = true;
     }
-    this.emit({ type:'test', title:redact(testCase.title), environment, status:result.status, duration_ms:result.duration,
-      steps, errors, attachments:process.env.PINBALL_UNSAFE_ARTIFACTS === "1" ? result.attachments.flatMap(a => a.path ? [redact(a.path)] : []) : [] });
+    const blocked = testCase.annotations.find(annotation => annotation.type === 'pinball-blocked')?.description;
+    this.emit({ type:'test', title:redact(testCase.title), environment, status:blocked ? 'blocked' : result.status,
+      blocked_by:blocked && redact(blocked), duration_ms:result.duration,
+      steps, errors, attachments:runOptions.unsafeArtifacts ? result.attachments.flatMap(a => a.path ? [redact(a.path)] : []) : [] });
   }
   onEnd(result: { status: string }) {
     this.emit({ type:'summary',status:result.status });
@@ -274,7 +527,9 @@ export class Reporter implements PlaywrightReporter {
   private emit(event: Data) {
     if (process.env.PINBALL_JSON === '1') { console.log(JSON.stringify(event)); return; }
     if (event.type === 'test') {
-      console.log((event.status === 'passed' ? '✓ ' : '✗ ') + event.title + ' [' + event.environment + ']');
+      const icon = event.status === 'passed' ? '✓' : event.status === 'blocked' ? '–' : '✗';
+      const blocked = event.blocked_by ? ' (blocked by ' + event.blocked_by + ')' : '';
+      console.log(icon + ' ' + event.title + ' [' + event.environment + ']' + blocked);
       function print(steps: Data[], indent: string) {
         for (const step of steps) { console.log(indent + (step.passed ? '✓ ' : '✗ ') + step.title); print(step.children,indent+'  '); }
       }

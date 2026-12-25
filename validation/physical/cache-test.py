@@ -1,0 +1,85 @@
+"""Check that pruning leaves a leased directory alone."""
+import os
+import shutil
+from pathlib import Path
+import tempfile
+import time
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "runtime"))
+from qemu import leased_directory, prune_abandoned
+
+with tempfile.TemporaryDirectory() as temporary:
+    cache = Path(temporary)
+    abandoned = cache / "staging-abandoned"
+    abandoned.mkdir()
+    old = time.time() - 7200
+    os.utime(abandoned, (old, old))
+    with leased_directory(cache, "guest-") as active:
+        os.utime(active, (old, old))
+        if shutil.which("lsof"):
+            assert prune_abandoned(cache) == [abandoned.name]
+            assert not abandoned.exists()
+        assert active.is_dir()
+
+import json
+from unittest.mock import patch
+from qemu import Worker, manage
+
+with tempfile.TemporaryDirectory() as temporary:
+    cache = Path(temporary)
+    key = "a" * 64
+    artifact = cache / key
+    artifact.mkdir()
+    image = artifact / "disk.qcow2"
+    image.write_bytes(b"older image")
+    manifest = artifact / "metadata.json"
+    original = json.dumps({"key": key, "name": "Older", "allocated_bytes": 0})
+    manifest.write_text(original)
+    config = {"cache": temporary, "max_cache_gib": 1}
+    try:
+        manage(config, "unknown-operation", "")
+    except ValueError:
+        assert image.exists()
+    else:
+        raise AssertionError("Unknown operation was accepted")
+    with patch("qemu.vm_state_bytes", return_value=123) as inspect_image:
+        item, = manage(config, "list", "")
+        assert item["vm_state_bytes"] == 123 and item["accounted_bytes"] == image.stat().st_blocks * 512
+        assert item["allocated_bytes"] == item["accounted_bytes"]
+        assert inspect_image.call_args.args == (image,)
+    assert manifest.read_text() == original
+    with patch("qemu.vm_state_bytes", return_value=None):
+        assert manage(config, "inspect", "Older")[0]["vm_state_bytes"] is None
+    with patch("qemu.vm_state_bytes", side_effect=AssertionError("Stats must not inspect VM state")):
+        stats = manage(config, "stats", "")
+    assert stats["accounted_bytes"] == item["accounted_bytes"]
+    assert stats["quota_bytes"] == 1024**3
+    assert stats["remaining_quota_bytes"] == 1024**3 - item["accounted_bytes"]
+    assert stats["filesystem_free_bytes"] > 0 and "Conservative on APFS" in stats["accounting"]
+
+    worker = Worker.__new__(Worker)
+    worker.cache, worker.config = cache, config
+    worker.entries = {
+        "b" * 64: {"key": "b" * 64, "name": "Child", "parent": key,
+                   "fingerprints": {"environment": "current", "project": "chromium-light"}},
+    }
+    entry = json.loads(original)
+    entry["fingerprints"] = {"environment": "current", "project": "chromium-light"}
+    manifest.write_text(json.dumps(entry))
+    estimate = worker.estimate("b" * 64)
+    assert estimate["basis"] == "Older" and estimate["estimated_bytes"] == item["accounted_bytes"]
+    assert estimate["remaining_quota_bytes"] == stats["remaining_quota_bytes"]
+    worker.entries["b" * 64]["fingerprints"]["project"] = "chromium-dark"
+    assert worker.estimate("b" * 64)["estimated_bytes"] is None
+
+    try:
+        worker.publish(cache / ("b" * 64), cache / "unused", {
+            "key": "b" * 64, "allocated_bytes": 2 * 1024**3,
+        })
+    except RuntimeError as error:
+        for expected in ("Candidate 2,147,483,648 bytes", f"used {item['accounted_bytes']:,} bytes",
+                         "limit 1,073,741,824 bytes", "Prune at least"):
+            assert expected in str(error), error
+    else:
+        raise AssertionError("The oversized snapshot was accepted")

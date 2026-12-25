@@ -1,5 +1,6 @@
 """Measure a release CLI and compare Playwright cases with identical outcomes."""
 from pathlib import Path
+import argparse
 import json
 import math
 import os
@@ -12,7 +13,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/release/pinball"
-SAMPLES = int(os.environ.get("PINBALL_BENCH_SAMPLES", "7"))
+parser = argparse.ArgumentParser()
+parser.add_argument("--samples", type=int, default=7)
+SAMPLES = parser.parse_args().samples
+if SAMPLES < 1:
+    parser.error("--samples must be positive")
 
 
 def sample(values):
@@ -48,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="pinball-benchmark-") as path:
         for _ in range(SAMPLES):
             manifest = host/".pinball/compiled/manifest.json"
             manifest.unlink(missing_ok=True)
-            elapsed,result = run([BIN,"compile","tests"],host,{"PINBALL_TIMINGS":"1"})
+            elapsed,result = run([BIN,"compile","tests","--timings"],host)
             a,b = map(int,re.search(r"parse_us=(\d+) resolve_us=(\d+)",result.stderr).groups())
             for data,value in zip(timings,[a/1000,b/1000,elapsed]):
                 data.append(value)

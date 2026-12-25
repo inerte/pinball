@@ -1,0 +1,62 @@
+#!/bin/busybox sh
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+busybox mount -t devtmpfs devtmpfs /dev
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox modprobe virtio_mmio
+busybox modprobe virtio_blk
+busybox modprobe virtio_net
+busybox modprobe ext4
+exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
+busybox stty -echo
+busybox mkdir -p /guest
+if busybox grep -q pinball_build /proc/cmdline; then
+    busybox tar -xzf /alpine-root.tgz -C /guest
+else
+    busybox mkdir -p /data
+    busybox mount -t ext4 /dev/vda /data || exit 1
+    busybox tar -xf /data/rootfs.tar -C /guest
+fi
+busybox mkdir -p /guest/{proc,sys,dev} 2>/dev/null
+for item in proc sys dev; do
+    busybox mkdir -p /guest/$item
+    busybox mount -o bind /$item /guest/$item
+done
+busybox ip link set lo up
+busybox ip link set eth0 up
+busybox ip addr add 10.0.2.15/24 dev eth0
+busybox ip route add default via 10.0.2.2
+printf 'nameserver 10.0.2.3\n' >/guest/etc/resolv.conf
+if busybox grep -q pinball_build /proc/cmdline; then
+    printf 'https://dl-cdn.alpinelinux.org/alpine/v3.23/main\nhttps://dl-cdn.alpinelinux.org/alpine/v3.23/community\n' >/guest/etc/apk/repositories
+    busybox chroot /guest apk add --no-cache chromium python3 nodejs e2fsprogs ca-certificates || exit 1
+    busybox chroot /guest mkfs.ext4 -F /dev/vda || exit 1
+    busybox modprobe ext4 || exit 1
+    busybox mkdir -p /data
+    busybox mount -t ext4 /dev/vda /data || exit 1
+    for item in proc sys dev; do busybox umount /guest/$item; done
+    busybox tar -cf /data/rootfs.tar -C /guest . || exit 1
+    busybox sync
+    echo 'PROBE built'
+else
+    busybox cp /browser-app.py /guest/app.py
+    busybox mkdir -p /guest/data /guest/dev/shm
+    busybox mount -o bind /data /guest/data
+    busybox mount -t tmpfs tmpfs /guest/dev/shm
+    if test -f /branching-app.mjs; then
+        busybox cp /branching-app.mjs /guest/branching-app.mjs
+        busybox cp /cdp-relay.py /guest/cdp-relay.py
+        busybox cp /guest-adapter.py /guest/guest-adapter.py
+        busybox touch /data/guest-ready
+        busybox chroot /guest python3 /guest-adapter.py --workspace /data --listen 0.0.0.0 &
+        busybox chroot /guest node --input-type=module -e 'import {start} from "./branching-app.mjs"; await start({host: "0.0.0.0", port: 8080})' &
+        busybox chroot /guest python3 /cdp-relay.py &
+    else
+        busybox chroot /guest python3 /app.py &
+    fi
+    busybox chroot /guest chromium --headless --no-sandbox --disable-dev-shm-usage --disable-gpu \
+        --disable-background-networking --no-first-run --user-data-dir=/data/profile \
+        --remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 about:blank &
+    echo 'PROBE started'
+fi
+while :; do busybox sleep 60; done

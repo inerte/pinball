@@ -1,0 +1,4 @@
+fixture = "./app.mjs"
+
+[environment]
+provider = "replay"

@@ -19,3 +19,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps --only-shell chromium firefox
       - run: python3 validation/verify.py
+      - run: python3 validation/physical/guest-adapter-test.py
+      - run: python3 validation/physical/cache-test.py

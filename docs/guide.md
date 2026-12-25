@@ -101,7 +101,7 @@ locator. Accessible roles and labels are usually easiest to maintain.
 
 ## Start the system under test
 
-Set `PINBALL_BASE_URL` for a running application, or set
+Pass `pinball run --base-url http://localhost:3000` for a running application, or set
 `fixture = "./app.mjs"` in `pinball.toml`. A fixture module exports
 `async start({ workDir })` and returns `{ baseURL, close }`. It runs once
 per Playwright attempt and can provision isolated application state under
@@ -127,8 +127,15 @@ Exit codes are 0 success, 1 behavioral failure, 2 compiler or usage error,
 and 3 infrastructure failure.
 
 Use synthetic data in source files. Source phrases and literal data are
-stored in generated IR and TypeScript. Set `PINBALL_REDACT_ENV` to a
-comma-separated list of environment variable names to scrub their values
-from the reporter. Raw Playwright screenshots and traces are opt-in via
-`PINBALL_UNSAFE_ARTIFACTS=1`. Enable this only with synthetic data because
+stored in generated IR and TypeScript. Pass `--redact-file PATH` with one literal value per line
+to scrub those values from reported messages. Raw Playwright screenshots
+and traces are opt-in via `--unsafe-artifacts`. Enable this only with synthetic data because
 the artifacts can retain full browser and network contents.
+
+
+## Share prerequisites across tests
+
+Use [branch definitions and environment providers](branches.md) to prepare
+an independent starting environment for each test. A failed branch
+assertion stops its descendants. The QEMU provider can persist successful
+prerequisites across invocations.

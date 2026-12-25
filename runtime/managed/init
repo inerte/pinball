@@ -1,0 +1,58 @@
+#!/bin/busybox sh
+# Pinball owns the test VM's mounts, browser and networking.
+set -eu
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
+busybox mount -t devtmpfs devtmpfs /dev
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+for module in virtio_mmio virtio_blk virtio_net ext4; do busybox modprobe "$module"; done
+exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
+busybox ip link set lo up
+busybox ip link set eth0 up
+busybox ip addr add 10.0.2.15/24 dev eth0
+
+busybox mkdir -p /data /guest
+if busybox grep -q pinball_provision /proc/cmdline; then
+    busybox ip route add default via 10.0.2.2
+    busybox tar -xzf /linux-root.tar.gz -C /guest
+    busybox mkdir -p /guest/dev /guest/proc /guest/sys
+    for item in proc sys dev; do busybox mount -o bind "/$item" "/guest/$item"; done
+    busybox rm -f /guest/etc/resolv.conf
+    printf 'nameserver 10.0.2.3\n' >/guest/etc/resolv.conf
+    busybox chroot /guest apt-get update
+    busybox chroot /guest apt-get -o Dpkg::Use-Pty=0 install -y --no-install-recommends e2fsprogs python3 ca-certificates
+    busybox chroot /guest mkfs.ext4 -F /dev/vda
+    busybox mount -t ext4 /dev/vda /data
+    busybox mkdir -p /data/rootfs
+    for item in proc sys dev; do busybox umount "/guest/$item"; done
+    busybox tar -cf - -C /guest . | busybox tar -xf - -C /data/rootfs
+    busybox mount -o bind /data/rootfs /guest
+    for item in proc sys dev; do busybox mount -o bind "/$item" "/guest/$item"; done
+    busybox mkdir -p /guest/app /guest/pinball
+    busybox tar -xf /app.tar -C /guest/app
+    busybox cp /cdp-relay.py /guest/pinball/
+    busybox cp /browser-command /guest/pinball/
+    busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./provision'
+    busybox chroot /guest /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
+    browser=$(busybox cat /browser-command)
+    busybox chroot /guest "$browser" --version
+    for item in proc sys dev; do busybox umount "/guest/$item"; done
+    busybox umount /guest
+    busybox umount /data
+    echo 'PINBALL managed guest provisioned'
+    busybox poweroff -f
+fi
+
+busybox mount -t ext4 /dev/vda /data
+busybox mount -o bind /data/rootfs /guest
+for item in proc sys dev; do busybox mount -o bind "/$item" "/guest/$item"; done
+busybox mkdir -p /data/profile /guest/browser-profile /guest/dev/shm
+busybox mount -o bind /data/profile /guest/browser-profile
+busybox mount -t tmpfs tmpfs /guest/dev/shm
+browser=$(busybox cat /guest/pinball/browser-command)
+busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./start' &
+busybox chroot /guest python3 /pinball/cdp-relay.py &
+busybox chroot /guest "$browser" --headless --no-sandbox --disable-dev-shm-usage --disable-gpu \
+    --disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1" \
+    --no-first-run --user-data-dir=/browser-profile --remote-debugging-port=9222 about:blank &
+wait

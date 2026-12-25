@@ -1,7 +1,7 @@
 use crate::language::{Phrase, Source};
 use anyhow::{Context, Result, bail};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +20,7 @@ struct File {
     operation: Vec<toml::Spanned<Definition>>,
     types: BTreeMap<String, Type>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Type {
     values: Option<BTreeMap<String, Value>>,
@@ -28,7 +28,7 @@ struct Type {
     scale: Option<u32>,
     pattern: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Definition {
     id: String,
@@ -126,6 +126,55 @@ fn allowed(kind: &str, primitive: &str) -> bool {
 }
 
 impl Vocabulary {
+    pub fn execution_signature(&self, groups: &Value) -> Value {
+        fn node(value: &Value, ids: &mut BTreeSet<String>) -> Value {
+            if let Some(id) = value["id"].as_str() {
+                ids.insert(id.to_owned());
+            }
+            let mut data = value.as_object().expect("operation is an object").clone();
+            for key in ["source", "origin", "phrase"] {
+                data.remove(key);
+            }
+            if let Some(children) = data.get_mut("children").and_then(Value::as_array_mut) {
+                for child in children {
+                    *child = node(child, ids);
+                }
+            }
+            Value::Object(data)
+        }
+        let mut ids = BTreeSet::new();
+        let steps: Vec<_> = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| {
+                let operations: Vec<_> = group["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|op| node(op, &mut ids))
+                    .collect();
+                json!({"kind":group["kind"],"operations":operations})
+            })
+            .collect();
+        let dependencies: BTreeMap<_, _> = ids
+            .iter()
+            .map(|id| {
+                let definition = &self.entries[id].def;
+                let types: BTreeMap<_, _> = definition
+                    .params
+                    .values()
+                    .map(|name| (name, self.types.get(name)))
+                    .collect();
+                // Lexical presentation and locations have no runtime meaning.
+                let mut body = serde_json::to_value(definition).unwrap();
+                body.as_object_mut().unwrap().remove("phrase");
+                (id, json!({"definition":body,"types":types}))
+            })
+            .collect();
+        json!({"groups":steps,"dependencies":dependencies})
+    }
+
     pub fn has_operation(&self, id: &str) -> bool {
         self.entries.contains_key(id)
     }

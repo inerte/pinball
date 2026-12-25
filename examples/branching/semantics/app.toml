@@ -1,0 +1,83 @@
+[[operation]]
+id = "seed"
+kind = "setup"
+phrase = "The synthetic account exists"
+steps = [{ op = "http.request", method = "POST", path = "/seed" }]
+
+[[operation]]
+id = "onboarded"
+kind = "setup"
+phrase = "Onboarding is complete"
+steps = [{ op = "http.request", method = "POST", path = "/onboarded" }]
+
+[[operation]]
+id = "login"
+kind = "action"
+phrase = "I sign in"
+steps = [{ op = "browser.goto", path = "/login" }]
+
+[[operation]]
+id = "chat"
+kind = "action"
+phrase = "I reopen the chat"
+steps = [{ op = "browser.goto", path = "/chat" }]
+
+[[operation]]
+id = "memory"
+kind = "action"
+phrase = "I reopen the memory"
+steps = [{ op = "browser.goto", path = "/memory" }]
+
+[[operation]]
+id = "save"
+kind = "action"
+phrase = "I save {text}"
+params = { text = "quoted" }
+steps = [
+  { op = "browser.fill", locator = { label = "Memory text" }, value = "{text}" },
+  { op = "browser.click", locator = { role = "button", name = "Save" } },
+]
+
+[[operation]]
+id = "delete"
+kind = "action"
+phrase = "I delete the memory"
+steps = [
+  { call = "request-deletion" },
+  { op = "browser.click", locator = { role = "button", name = "Confirm deletion" } },
+]
+
+[[operation]]
+id = "request-deletion"
+kind = "action"
+phrase = "I request deletion"
+steps = [{ op = "browser.click", locator = { role = "button", name = "Delete" } }]
+
+[[operation]]
+id = "cancel-deletion"
+kind = "action"
+phrase = "I cancel deletion"
+steps = [{ op = "browser.click", locator = { role = "button", name = "Cancel" } }]
+
+[[operation]]
+id = "heading"
+kind = "observation"
+phrase = "I see the heading {title}"
+params = { title = "quoted" }
+read = { op = "browser.visible", locator = { role = "heading", name = "{title}" } }
+compare = { equals = true }
+
+[[operation]]
+id = "seeded-message"
+kind = "observation"
+phrase = "I see the seeded message"
+read = { op = "browser.visible", locator = { text = "Seeded message" } }
+compare = { equals = true }
+
+[[operation]]
+id = "saved-memory"
+kind = "observation"
+phrase = "The saved memory is {text}"
+params = { text = "quoted" }
+read = { op = "browser.text", locator = { testid = "memory" } }
+compare = { equals = "{text}" }

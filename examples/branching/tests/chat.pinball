@@ -1,0 +1,5 @@
+test "Seeded chat survives reopening"
+from "Onboarding completed"
+expect I see the seeded message
+do I reopen the chat
+expect I see the seeded message

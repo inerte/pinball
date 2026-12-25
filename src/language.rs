@@ -27,6 +27,8 @@ pub struct Step {
 }
 #[derive(Debug)]
 pub struct Scenario {
+    pub branch: bool,
+    pub parent: Option<(String, Source)>,
     pub name: String,
     pub source: Source,
     pub steps: Vec<Step>,
@@ -76,13 +78,20 @@ pub fn parse(file: &str, input: &str) -> Result<Vec<Scenario>> {
             if section == "matrix" && tests.last().is_some_and(|t| t.matrix.is_empty()) {
                 bail!("{source}: empty matrix");
             }
-            if let Some(name) = phrase.strip_prefix("test ") {
+            if let Some((branch, name)) = phrase
+                .strip_prefix("test ")
+                .map(|name| (false, name))
+                .or_else(|| phrase.strip_prefix("branch ").map(|name| (true, name)))
+            {
                 let name: String = serde_json::from_str(name)
-                    .map_err(|_| anyhow::anyhow!("{source}: expected a quoted test name"))?;
-                if name.is_empty() || tests.iter().any(|t| t.name == name) {
-                    bail!("{source}: empty or duplicate test name");
+                    .map_err(|_| anyhow::anyhow!("{source}: expected a quoted declaration name"))?;
+                if name.is_empty() || tests.iter().any(|t| t.name == name && t.branch == branch) {
+                    let kind = if branch { "branch" } else { "test" };
+                    bail!("{source}: empty or duplicate {kind} name");
                 }
                 tests.push(Scenario {
+                    branch,
+                    parent: None,
                     name,
                     source,
                     steps: vec![],
@@ -92,9 +101,24 @@ pub fn parse(file: &str, input: &str) -> Result<Vec<Scenario>> {
                 continue;
             }
             let Some(test) = tests.last_mut() else {
-                bail!("{source}: expected test header");
+                bail!("{source}: expected test or branch header");
             };
             let (head, rest) = phrase.split_once(' ').unwrap_or((phrase, ""));
+            if head == "from" {
+                if test.parent.is_some() || !section.is_empty() || !test.steps.is_empty() {
+                    bail!(
+                        "{source}: from must appear once, immediately after the declaration header"
+                    );
+                }
+                let parent: String = serde_json::from_str(rest).map_err(|_| {
+                    anyhow::anyhow!("{source}: expected a quoted parent branch name")
+                })?;
+                if parent.is_empty() {
+                    bail!("{source}: empty parent branch name");
+                }
+                test.parent = Some((parent, source));
+                continue;
+            }
             section = match head {
                 "matrix"
                     if rest.is_empty()
@@ -202,5 +226,28 @@ fn rejects_empty_sections_duplicate_matrix_values_and_bad_indentation() {
         "test \"misaligned\"\nexpect\n   Ready\n",
     ] {
         assert!(parse("test.pinball", source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn parses_branch_dependencies_and_quoted_comments() {
+    let input = "branch \"Root #1\" # note\nsetup Account exists\n\
+                 test \"Read it\"\nfrom \"Root #1\" # keep\nexpect Account works\n";
+    let declarations = parse("branches.pinball", input).unwrap();
+    assert!(declarations[0].branch);
+    assert!(!declarations[1].branch);
+    let (parent, location) = declarations[1].parent.as_ref().unwrap();
+    assert_eq!(parent, "Root #1");
+    assert_eq!(location.line, 4);
+}
+
+#[test]
+fn rejects_duplicate_and_misplaced_parent_declarations() {
+    for text in [
+        "test \"Example\"\nfrom \"First\"\nfrom \"Second\"\nexpect Works",
+        "test \"Example\"\nexpect Works\nfrom \"First\"",
+        "branch \"Example\"\nfrom \"\"\nexpect Works",
+    ] {
+        assert!(parse("branches.pinball", text).is_err(), "{text}");
     }
 }

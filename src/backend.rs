@@ -34,6 +34,24 @@ fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
     }
 }
 
+fn groups(output: &mut String, groups: &Value, indent: usize, mappings: &mut Vec<Value>) {
+    let pad = " ".repeat(indent);
+    for group in groups.as_array().unwrap() {
+        let op = if group["kind"] == "expect" {
+            "verify"
+        } else {
+            "sequence"
+        };
+        output.push_str(&format!("{pad}await {op}({}, [\n", js(&group["kind"])));
+        for operation in group["operations"].as_array().unwrap() {
+            output.push_str(&format!("{pad}  async () => {{\n"));
+            node(output, operation, indent + 4, mappings);
+            output.push_str(&format!("{pad}  }},\n"));
+        }
+        output.push_str(&format!("{pad}]);\n"));
+    }
+}
+
 pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
     fs::write(
         dir.join("pinball-ir.json"),
@@ -47,26 +65,50 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         let mut output = String::from(
             "import { test, mutate, observe, verify, sequence } from 'pinball-runtime';\n",
         );
-        let page = if browser { ", page" } else { "" };
-        output.push_str(&format!(
-            "test({}, async ({{ pinball{page} }}) => {{\n  const ctx = {{ ...pinball{} }};\n",
-            js(&test["name"]),
-            if browser { ", page" } else { "" }
-        ));
         let mut mappings = vec![];
-        for group in test["groups"].as_array().unwrap() {
-            let op = if group["kind"] == "expect" {
-                "verify"
-            } else {
-                "sequence"
-            };
-            output.push_str(&format!("  await {op}({}, [\n", js(&group["kind"])));
-            for n in group["operations"].as_array().unwrap() {
-                output.push_str("    async () => {\n");
-                node(&mut output, n, 6, &mut mappings);
-                output.push_str("    },\n");
+        if test["parent"].is_string() && ir["provider"] == "qemu" {
+            output.push_str("import { physicalBranches } from 'pinball-runtime';\n");
+            output.push_str(&format!(
+                "test({}, async () => {{\n  await physicalBranches([\n",
+                js(&test["name"])
+            ));
+            for ancestor in test["ancestors"].as_array().into_iter().flatten() {
+                let branch = &ir["branches"][ancestor.as_str().unwrap()];
+                output.push_str(&format!(
+                    "    {{ name: {}, signature: {}, run: async (ctx) => {{\n",
+                    js(ancestor),
+                    js(&branch["signature"]),
+                ));
+                groups(&mut output, &branch["groups"], 6, &mut mappings);
+                output.push_str("    } },\n");
             }
-            output.push_str("  ]);\n");
+            output.push_str("  ], async (ctx) => {\n");
+            groups(&mut output, &test["groups"], 4, &mut mappings);
+            output.push_str("  });\n");
+        } else {
+            if test["parent"].is_string() {
+                output.push_str("import { replayBranch } from 'pinball-runtime';\n");
+            }
+            let page = if browser { ", page" } else { "" };
+            output.push_str(&format!(
+                "test({}, async ({{ pinball{page} }}) => {{\n  const ctx = {{ ...pinball{} }};\n",
+                js(&test["name"]),
+                if browser { ", page" } else { "" }
+            ));
+            for ancestor in test["ancestors"].as_array().into_iter().flatten() {
+                output.push_str(&format!(
+                    "  await replayBranch(ctx, {}, async () => {{\n",
+                    js(ancestor)
+                ));
+                groups(
+                    &mut output,
+                    &ir["branches"][ancestor.as_str().unwrap()]["groups"],
+                    4,
+                    &mut mappings,
+                );
+                output.push_str("  });\n");
+            }
+            groups(&mut output, &test["groups"], 2, &mut mappings);
         }
         output.push_str("});\n");
         fs::write(dir.join(&name), output)?;
@@ -99,7 +141,7 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         })
         .collect();
     let config = format!(
-        "import {{ defineConfig }} from '@playwright/test';\nimport {{ Reporter }} from 'pinball-runtime';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[['./reporter.ts']], projects:{}, use:{{actionTimeout:5000, navigationTimeout:5000, trace:process.env.PINBALL_UNSAFE_ARTIFACTS==='1'?'retain-on-failure':'off', screenshot:process.env.PINBALL_UNSAFE_ARTIFACTS==='1'?'only-on-failure':'off'}}}});\n",
+        "import {{ defineConfig }} from '@playwright/test';\nimport {{ Reporter }} from 'pinball-runtime';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[['./reporter.ts']], projects:{}, use:{{actionTimeout:5000, navigationTimeout:5000, trace:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'retain-on-failure':'off', screenshot:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'only-on-failure':'off'}}}});\n",
         serde_json::to_string_pretty(&projects)?
     );
     fs::write(

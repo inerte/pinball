@@ -1,0 +1,566 @@
+"""Private worker protocol for Pinball's macOS QEMU provider."""
+from contextlib import ExitStack, contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def digest(path):
+    with path.open("rb") as source:
+        result = hashlib.sha256()
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            result.update(chunk)
+        return result.hexdigest()
+
+
+def fingerprint(config):
+    root = Path(config["root"])
+    identities = {}
+    for key in ("kernel", "initrd", "disk"):
+        path = (root / config[key]).resolve(strict=True)
+        identities[key] = digest(path)
+        config[key] = str(path)
+    for item in config["fingerprint_inputs"]:
+        path = (root / item).resolve(strict=True)
+        paths = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for entry in paths:
+            if entry.is_symlink():
+                raise ValueError("Fingerprint inputs must resolve to explicit regular files")
+            if entry.is_file():
+                identities[str(entry)] = digest(entry)
+    disk = json.loads(subprocess.check_output(
+        ["qemu-img", "info", "--backing-chain", "--output=json", config["disk"]], text=True
+    ))
+    if len(disk) != 1 or disk[0]["format"] != "qcow2" or disk[0].get("snapshots"):
+        raise ValueError("The base disk must be standalone QCOW2 without internal snapshots")
+    program = Path(__file__).resolve()
+    config["program"] = str(program)
+    identities["runtime"] = digest(next(path for path in (program.with_name("index.js"), program.with_name("index.ts"))
+                                        if path.is_file() and (path.suffix == ".ts" or not (program.parent / "scripts").exists())))
+    config["identity"] = {
+        "files": identities,
+        "host": subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip(),
+        "qemu": subprocess.check_output(["qemu-system-aarch64", "--version"], text=True).splitlines()[0],
+        "provider": digest(Path(__file__)),
+    }
+    return config
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def clone(source, target):
+    subprocess.run(["cp", "-c", source, target], check=True, stdout=subprocess.DEVNULL)
+
+
+class Machine:
+    def __init__(self, stack, config, image, control_dir):
+        qmp = Path(control_dir) / "qmp"
+        services = {"cdp": config["cdp_port"], "http": config["app_port"]}
+        if config.get("guest_adapter_port") is not None:
+            services["adapter"] = config["guest_adapter_port"]
+        self.ports = {}
+        for name in services:
+            port = free_port()
+            while port in self.ports.values():
+                port = free_port()
+            self.ports[name] = port
+        forwards = ",".join(
+            f"hostfwd=tcp:127.0.0.1:{self.ports[name]}-10.0.2.15:{guest}"
+            for name, guest in services.items()
+        )
+        log = stack.enter_context(tempfile.TemporaryFile())
+        self.process = subprocess.Popen([
+            "qemu-system-aarch64", "-machine", "virt-11.2,gic-version=3", "-accel", "hvf",
+            "-cpu", "host", "-m", str(config["memory_mib"]), "-smp", str(config["cpus"]),
+            "-display", "none", "-serial", f"file:{control_dir}/serial", "-S", "-kernel", config["kernel"],
+            "-initrd", config["initrd"], "-append", config["kernel_args"],
+            "-blockdev", f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}",
+            "-device", "virtio-blk-device,drive=disk", "-device", "virtio-net-device,netdev=net",
+            "-netdev", "user,id=net,restrict=on," + forwards,
+            "-qmp", f"unix:{qmp},server=on,wait=off",
+        ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        stack.callback(self.close)
+        stream = stack.enter_context(socket.socket(socket.AF_UNIX))
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                stream.connect(str(qmp))
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                if self.process.poll() is not None:
+                    log.seek(0)
+                    raise RuntimeError(log.read().decode(errors="replace")[-1500:])
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("QEMU control socket timed out")
+                time.sleep(.025)
+        stream.settimeout(60)
+        self.control = stack.enter_context(stream.makefile("rwb"))
+        json.loads(self.control.readline())
+        self.qmp("qmp_capabilities")
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+
+    def qmp(self, name, **arguments):
+        self.control.write(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
+        self.control.flush()
+        while True:
+            response = json.loads(self.control.readline())
+            if "error" in response:
+                raise RuntimeError(f"{name}: {response['error']}")
+            if "return" in response:
+                return response["return"]
+
+    def snapshot(self, action):
+        self.qmp("stop")
+        self.qmp("snapshot-" + action, **{
+            "job-id": "pinball", "vmstate": "disk", "devices": ["disk"], "tag": "pinball",
+        })
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            for job in self.qmp("query-jobs"):
+                if job["id"] == "pinball" and job["status"] == "concluded":
+                    self.qmp("job-dismiss", id="pinball")
+                    if "error" in job:
+                        raise RuntimeError(job["error"])
+                    return
+            time.sleep(.025)
+        raise TimeoutError(f"QEMU snapshot {action} timed out")
+
+
+@contextmanager
+def leased_directory(cache, prefix):
+    with tempfile.TemporaryDirectory(dir=cache, prefix=prefix) as temporary:
+        directory = Path(temporary)
+        with (directory / ".lease").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            yield directory
+
+
+def prune_abandoned(cache):
+    if not cache.is_dir() or shutil.which("lsof") is None:
+        return []
+    removed = []
+    for path in cache.iterdir():
+        if not path.name.startswith(("guest-", "staging-")) or path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            if time.time() - path.stat().st_mtime < 3600:
+                continue
+            with (path / ".lease").open("a") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # A VM can outlive a force-killed worker. Keep its image while it owns an open file.
+                files = [str(entry) for entry in path.rglob("*") if entry.is_file() and entry.name != ".lease"]
+                if files:
+                    result = subprocess.run(["lsof", "-t", "--", *files], capture_output=True, timeout=10)
+                    if result.returncode != 1 or result.stdout or result.stderr:
+                        continue
+                shutil.rmtree(path)
+                removed.append(path.name)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return removed
+
+
+class Worker:
+    def __init__(self, stack, config):
+        self.config = config
+        self.cache = Path(config["cache"])
+        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = self.cache.stat()
+        if self.cache.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("QEMU cache directory must be owned by the current user with mode 0700")
+        if config["no_cache"]:
+            self.cache = Path(config["run_id"]) / "snapshots"
+            self.cache.mkdir(mode=0o700, exist_ok=True)
+        self.stack = stack
+        self.guest = None
+        self.serial_path = None
+        self.failed_serial = ""
+        self.locks = {}
+        self.entries = {}
+        self.slot = None
+        self.run_id = config["run_id"]
+        self.validate_space()
+
+    def validate_space(self):
+        if shutil.disk_usage(self.cache).free < self.config["minimum_free_gib"] * 1024**3:
+            raise RuntimeError("QEMU cache volume is below the configured free-space reserve")
+
+    def stop(self):
+        if self.guest:
+            self.guest.close()
+            self.guest = None
+
+    def lookup(self, entries):
+        # Acquire locks in ancestor order. Every descendant depends on its root.
+        for item in entries:
+            key = item["key"]
+            if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                raise ValueError("Invalid cache key")
+            lock = self.stack.enter_context((self.cache / (key + ".lock")).open("a"))
+            deadline = time.monotonic() + self.config["timeout_seconds"]
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Waiting for snapshot lock timed out for {item['name']}")
+                    time.sleep(.05)
+            self.locks[key] = lock
+            self.entries[key] = item
+
+        hits, failed = [], None
+        for key in self.entries:
+            if self.failure_path(key).is_file():
+                failed = self.failure_path(key).read_text()
+                break
+            artifact = self.cache / key
+            try:
+                metadata = json.loads((artifact / "metadata.json").read_text())
+                if metadata["key"] == key and (artifact / "disk.qcow2").is_file():
+                    hits.append(key)
+            except (OSError, ValueError, KeyError):
+                pass
+        return {"hits": hits, "failure": failed}
+
+    def failure_path(self, key):
+        return Path(self.run_id) / f"failed-{key}"
+
+    def reserve_slot(self):
+        if self.slot is not None:
+            return
+        slot_root = Path(self.config["cache"])
+        deadline = time.monotonic() + self.config["timeout_seconds"]
+        while time.monotonic() < deadline:
+            for slot in range(self.config["max_concurrent"]):
+                handle = (slot_root / f"slot-{slot}.lock").open("a")
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.close()
+                else:
+                    self.slot = self.stack.enter_context(handle)
+                    return
+            time.sleep(.05)
+        raise TimeoutError("Waiting for a QEMU guest slot timed out")
+
+    def serial_tail(self):
+        if self.serial_path is None:
+            return self.failed_serial
+        try:
+            with self.serial_path.open("rb") as stream:
+                stream.seek(max(0, self.serial_path.stat().st_size - 4096))
+                return stream.read(4096).decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def boot(self, key):
+        self.failed_serial = ""
+        self.serial_path = None
+        self.reserve_slot()
+        self.stop()
+        self.validate_space()
+        guest = ExitStack()
+        try:
+            if key is None:
+                source = Path(self.config["disk"])
+            else:
+                source = self.cache / key / "disk.qcow2"
+                metadata = json.loads((source.parent / "metadata.json").read_text())
+                if metadata["key"] != key or metadata["sha256"] != digest(source):
+                    raise RuntimeError(f"Snapshot {key} failed its integrity check")
+            image = guest.enter_context(leased_directory(self.cache, "guest-")) / "disk.qcow2"
+            clone(source, image)
+            control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
+            self.serial_path = control_dir / "serial"
+            self.machine = Machine(guest, self.config, image, control_dir)
+            if key is not None:
+                self.machine.snapshot("load")
+            self.machine.qmp("cont")
+        except BaseException:
+            self.failed_serial = self.serial_tail()
+            self.serial_path = None
+            guest.close()
+            raise
+        self.loaded_snapshot = key is not None
+        self.image = image
+        self.guest = guest
+        return {name: f"http://127.0.0.1:{port}" for name, port in self.machine.ports.items()}
+
+    def estimate(self, key):
+        candidate = self.entries[key]
+        entries = inventory(self.cache)
+        used = sum(item["accounted_bytes"] for item in entries if item["key"] != key)
+        limit = quota_bytes(self.config)
+        compatible = [
+            item for item in entries
+            if item.get("fingerprints", {}).get("environment")
+            == candidate["fingerprints"]["environment"]
+            and item.get("fingerprints", {}).get("project") == candidate["fingerprints"]["project"]
+        ]
+        prior = max(
+            (item for item in compatible if item["name"] == candidate["name"]),
+            key=lambda item: (item["key"] == key, item.get("created_unix", 0)),
+            default=None,
+        )
+        if prior is None:
+            prior = next((item for item in compatible if item["key"] == candidate["parent"]), None)
+        return {
+            "remaining_quota_bytes": max(0, limit - used),
+            "estimated_bytes": prior["accounted_bytes"] if prior else None,
+            "basis": prior["name"] if prior else None,
+        }
+
+    def save(self, key):
+        if key not in self.locks or self.guest is None:
+            raise ValueError("Snapshot creation requires its lock and an active guest")
+        self.validate_space()
+        metadata = dict(self.entries[key])
+        metadata["created_unix"] = time.time()
+        artifact = self.cache / key
+        try:
+            # A restored image contains its parent's internal tag. Replace it in this private copy.
+            self.machine.qmp("stop")
+            if self.loaded_snapshot:
+                self.machine.qmp("snapshot-delete", **{"job-id": "remove-parent", "tag": "pinball", "devices": ["disk"]})
+                while True:
+                    job = next(j for j in self.machine.qmp("query-jobs") if j["id"] == "remove-parent")
+                    if job["status"] == "concluded":
+                        self.machine.qmp("job-dismiss", id="remove-parent")
+                        if "error" in job:
+                            raise RuntimeError(job["error"])
+                        break
+                    time.sleep(.025)
+            self.machine.snapshot("save")
+            with leased_directory(self.cache, "staging-") as staging:
+                pending = staging / "artifact"
+                pending.mkdir()
+                self.machine.close()
+                clone(self.image, pending / "disk.qcow2")
+                self.stop()
+                disk = pending / "disk.qcow2"
+                metadata["sha256"] = digest(disk)
+                metadata["allocated_bytes"] = disk.stat().st_blocks * 512
+                metadata["vm_state_bytes"] = vm_state_bytes(disk)
+                # Serialize quota checks and publication across independent branches.
+                with (self.cache / "quota.lock").open("a") as quota:
+                    fcntl.flock(quota, fcntl.LOCK_EX)
+                    self.publish(artifact, pending, metadata)
+        finally:
+            self.stop()
+
+    def publish(self, artifact, pending, metadata):
+        used = sum(item["accounted_bytes"] for item in inventory(self.cache)
+                   if item["key"] != metadata["key"])
+        candidate = metadata["allocated_bytes"]
+        limit = quota_bytes(self.config)
+        if used + candidate > limit:
+            shortfall = used + candidate - limit
+            raise RuntimeError(
+                f"QEMU snapshot cache quota exceeded. Candidate {size(candidate)}, "
+                f"used {size(used)} (excluding the entry being replaced), limit {size(limit)}. "
+                f"Prune at least {size(shortfall)} or raise max_cache_gib."
+            )
+        manifest = pending / "metadata.json"
+        manifest.write_text(json.dumps(metadata, sort_keys=True))
+        for path in (pending / "disk.qcow2", manifest, pending):
+            with path.open("rb") if path.is_file() else directory_handle(path) as stream:
+                os.fsync(stream.fileno())
+        if artifact.exists():
+            shutil.rmtree(artifact)
+        pending.rename(artifact)
+        with directory_handle(self.cache) as stream:
+            os.fsync(stream.fileno())
+
+    def unlock(self):
+        for handle in self.locks.values():
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        self.locks.clear()
+
+
+class directory_handle:
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.fd = os.open(self.path, os.O_RDONLY)
+        return self
+
+    def fileno(self):
+        return self.fd
+
+    def __exit__(self, *_):
+        os.close(self.fd)
+
+
+def quota_bytes(config):
+    return config["max_cache_gib"] * 1024**3
+
+
+def size(value):
+    return f"{value:,} bytes ({value / 1024**3:.2f} GiB)"
+
+
+def vm_state_bytes(image):
+    try:
+        result = subprocess.run(
+            ["qemu-img", "info", "--output=json", image], capture_output=True, check=True, timeout=10
+        )
+        snapshots = json.loads(result.stdout).get("snapshots", [])
+        value = next((item.get("vm-state-size") for item in snapshots if item.get("name") == "pinball"), None)
+        return value if type(value) is int and value >= 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def cache_stats(config, cache, entries):
+    limit = quota_bytes(config)
+    used = sum(item["accounted_bytes"] for item in entries)
+    location = cache
+    while not location.exists() and location != location.parent:
+        location = location.parent
+    try:
+        free = shutil.disk_usage(location).free
+    except OSError:
+        free = None
+    return {
+        "accounted_bytes": used,
+        "quota_bytes": limit,
+        "remaining_quota_bytes": max(0, limit - used),
+        "filesystem_free_bytes": free,
+        "snapshot_count": len(entries),
+        "accounting": "Per-image allocated blocks. Conservative on APFS because clones can share blocks.",
+    }
+
+
+def inventory(cache, include_vm_state=False):
+    entries = []
+    for path in sorted(cache.iterdir()) if cache.is_dir() else []:
+        if len(path.name) != 64 or any(c not in "0123456789abcdef" for c in path.name):
+            continue
+        try:
+            metadata = json.loads((path / "metadata.json").read_text())
+            if not isinstance(metadata, dict) or metadata.get("key") != path.name or not isinstance(metadata.get("name"), str):
+                continue
+            image = path / "disk.qcow2"
+            metadata["allocated_bytes"] = image.stat().st_blocks * 512
+            metadata["accounted_bytes"] = metadata["allocated_bytes"]
+            if include_vm_state and metadata.get("vm_state_bytes") is None:
+                metadata["vm_state_bytes"] = vm_state_bytes(image)
+            entries.append(metadata)
+        except (OSError, ValueError):
+            continue
+    return entries
+
+
+def manage(config, operation, name):
+    if operation not in ("list", "stats", "inspect", "invalidate", "prune", "clear"):
+        raise ValueError(f"Unknown cache operation: {operation}")
+    cache = Path(config["cache"])
+    if cache.exists():
+        info = cache.stat()
+        if cache.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("QEMU cache directory must be owned by the current user with mode 0700")
+    entries = inventory(cache, include_vm_state=operation in ("list", "inspect"))
+    if operation == "stats":
+        return cache_stats(config, cache, entries)
+    keys = {item["key"] for item in entries if item["name"] == name}
+    if operation == "list":
+        return entries
+    if operation == "inspect":
+        return [item for item in entries if item["key"] in keys]
+    if operation == "invalidate":
+        count = -1
+        while count != len(keys):
+            count = len(keys)
+            keys.update(item["key"] for item in entries if item.get("parent") in keys)
+    else:
+        # Prune cold artifacts oldest first until there is headroom for another snapshot.
+        keys = {item["key"] for item in entries}
+        if operation == "prune":
+            total = sum(item["allocated_bytes"] for item in entries)
+            target = config["max_cache_gib"] * 1024**3 // 2
+            keys = set()
+            for item in sorted(entries, key=lambda e: e.get("created_unix", 0)):
+                if total <= target:
+                    break
+                keys.add(item["key"])
+                total -= item["allocated_bytes"]
+    removed, active = [], []
+    for key in sorted(keys):
+        with (cache / (key + ".lock")).open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                active.append(key)
+                continue
+            item = cache / key
+            if item.is_dir():
+                shutil.rmtree(item)
+                removed.append(key)
+    orphaned = prune_abandoned(cache) if operation == "prune" else []
+    return {"removed": removed, "active": active, "abandoned_removed": orphaned}
+
+
+def main(config):
+    if len(sys.argv) > 1 and sys.argv[1] == "fingerprint":
+        print(json.dumps(fingerprint(config), sort_keys=True))
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "cache":
+        print(json.dumps(manage(config, sys.argv[2], sys.argv[3]), sort_keys=True))
+        return
+    with ExitStack() as stack:
+        worker = Worker(stack, config)
+        stack.callback(worker.stop)
+        for line in sys.stdin:
+            try:
+                message = json.loads(line)
+                command = message["command"]
+                result = None
+                if command == "lookup":
+                    result = worker.lookup(message["entries"])
+                elif command == "estimate":
+                    result = worker.estimate(message["key"])
+                elif command == "boot":
+                    result = worker.boot(message.get("key"))
+                elif command == "guest-exit":
+                    result = worker.machine.process.poll()
+                elif command == "serial-tail":
+                    result = worker.serial_tail()
+                elif command == "save":
+                    worker.save(message["key"])
+                elif command == "failed":
+                    worker.failure_path(message["key"]).write_text(message["name"])
+                elif command == "unlock":
+                    worker.unlock()
+                else:
+                    raise ValueError("Unknown QEMU worker command")
+                print(json.dumps({"result": result}), flush=True)
+            except Exception as error:
+                print(json.dumps({"error": str(error)}), flush=True)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    main(json.loads(sys.stdin.readline()))

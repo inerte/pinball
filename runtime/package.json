@@ -19,6 +19,8 @@
   "files": [
     "index.js",
     "index.ts",
-    "LICENSE"
+    "LICENSE",
+    "qemu.py",
+    "guest-adapter.py"
   ]
 }

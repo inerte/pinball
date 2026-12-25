@@ -4,3 +4,5 @@ node_modules/
 test-results/
 /runtime/index.js
 .pinball/
+
+__pycache__/

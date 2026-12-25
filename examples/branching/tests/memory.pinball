@@ -1,0 +1,28 @@
+test "Create a memory during onboarding"
+from "Onboarding pending"
+do I save "A new memory"
+expect The saved memory is "A new memory"
+
+test "Edit a memory"
+from "Memory created"
+do I save "Edited memory"
+do I reopen the memory
+expect The saved memory is "Edited memory"
+
+test "Delete a memory"
+from "Memory created"
+do I delete the memory
+do I reopen the memory
+expect The saved memory is ""
+
+test "Read the original memory"
+from "Memory created"
+do I reopen the memory
+expect The saved memory is "Original memory"
+
+test "Cancel memory deletion"
+from "Memory created"
+do I request deletion
+do I cancel deletion
+do I reopen the memory
+expect The saved memory is "Original memory"

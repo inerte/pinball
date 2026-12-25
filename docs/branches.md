@@ -1,0 +1,240 @@
+# Branches and isolated environments
+
+A branch prepares an application environment. It can include setup, actions,
+states, and expectations. Use `from` immediately after a branch or test
+header to name its parent. Place widely reused definitions in `branches/`
+beneath the Pinball root. A branch must have a unique, quoted name.
+
+```text
+branch "Memory created"
+from "Onboarding pending"
+do I save "Original memory"
+expect The saved memory is "Original memory"
+```
+
+A test always executes in a disposable environment. Its changes never
+become prerequisites. A branch without a matrix inherits the requested
+configuration. Explicit descendant matrices can narrow their ancestors'
+browser and appearance choices.
+
+```sh
+target/debug/pinball branch graph --root examples/branching
+target/debug/pinball run --root examples/branching -- --workers=2
+```
+
+The replay fixture starts a fresh local app per attempt and repeats its
+prerequisites. Browser scenarios also receive a fresh context. Browserless
+scenarios can use HTTP, SQLite, and filesystem operations directly.
+
+```toml
+fixture = "./app.mjs"
+
+[environment]
+provider = "replay"
+```
+
+A replay fixture must return
+`isolated: true` and an independent `baseURL` from `start({workDir})`. Only set
+this flag if each call provisions its own mutable resources. Shared services
+and credentials are outside what Pinball can verify for a replay fixture.
+
+## Managed Linux guest
+
+On Apple Silicon, Pinball can prepare a Debian ARM64 test disk from an
+application bundle. The bundle is a tar archive with two shell scripts at
+its root:
+
+- `provision` installs the application's Linux packages, Chromium, and app
+  dependencies. Pinball runs it in `/app` during a network-enabled build.
+- `start` starts the app and keeps it running in the foreground. It can
+  migrate and seed local data before listening on the configured port.
+  Pinball runs it in `/app` each time it boots the prepared disk from scratch.
+
+From a Pinball checkout, prepare the disk:
+
+```sh
+python3 runtime/managed_guest.py --payload /path/to/app.tar --output /path/to/project/.pinball/guest
+```
+
+Set `--browser` if the recipe installs Chromium outside `/usr/bin/chromium`.
+Pinball owns the kernel, boot files, networking, browser profile, and CDP
+relay. It records the installed browser version in the prepared manifest
+and reuses the disk when its build inputs match. Test boots run offline.
+
+```toml
+[environment]
+provider = "qemu"
+
+[environment.qemu]
+managed_image = ".pinball/guest"
+app_port = 8080
+ready_path = "/health"
+fingerprint_inputs = ["provision", "start", "src", "package.json", "pnpm-lock.yaml"]
+```
+
+The phase scripts are trusted application code. Use synthetic test inputs
+and keep production credentials out of the bundle. The existing custom
+image configuration below supports projects that need to supply their own
+boot files. Run `python3 validation/physical/managed.py` to exercise the
+managed builder with the branching example.
+
+## Persistent QEMU environments
+
+Install QEMU 11.2 with Homebrew on an Apple Silicon Mac. Use Python 3.9 or
+later and the same Node and pnpm versions as the Pinball quickstart. Validate
+the host with `pinball doctor`. The opt-in test below builds a synthetic
+Alpine ARM64 image and runs the branching example through the actual CLI.
+
+```sh
+brew install qemu
+cargo build --locked
+pnpm install --frozen-lockfile
+python3 validation/physical/framework.py
+```
+
+The probe downloads the pinned Alpine 3.23.8 boot inputs and checks their
+published SHA-256 files. The image preparation VM installs Chromium, Python,
+Node, and supporting packages from Alpine, then shuts down. The Chromium
+build is checked at attachment. Pass `--chromium-version VERSION` to the physical validation script to
+match the packaged browser if Alpine has since updated it. The experiment
+keeps its prepared base image in the ignored `.pinball/feasibility/`
+directory. Test VMs boot with outbound networking disabled.
+The smaller `validation/physical/probe.py` exercises VM RAM and disk cloning.
+The `validation/physical/browser-probe.py` probe also verifies browser
+memory, cookies, storage, and database persistence.
+
+For a host application, first build an immutable QCOW2 base image and its
+Linux kernel and initramfs. Your guest startup scripts provision local
+services and seed only the root environment. Put branch-specific setup in
+Pinball. Configure a single Chromium context and tab with a dedicated
+profile. Run the app on the same guest port used in the configuration and
+expose CDP through the guest's private NIC. The probe scripts show a working
+virtual NIC configuration and CDP relay. Root and snapshot disk images must
+be standalone QCOW2 files. Keep all writable state on the guest's single
+writable disk or in guest RAM.
+
+```toml
+[environment]
+provider = "qemu"
+
+[environment.qemu]
+kernel = "environment/vmlinuz"
+initrd = "environment/initramfs"
+disk = "environment/root.qcow2"
+kernel_args = "console=ttyAMA0 rdinit=/init"
+browser_version = "149.0.7827.53"
+app_port = 8080
+cdp_port = 9223
+ready_path = "/health"
+fingerprint_inputs = ["src", "migrations", "package.json", "pnpm-lock.yaml", "environment/build.sh"]
+memory_mib = 2048
+cpus = 2
+max_concurrent = 2
+timeout_seconds = 120
+max_cache_gib = 8
+minimum_free_gib = 6
+```
+
+List all build and configuration inputs, including generated dependencies
+when relevant. Rebuild the guest whenever those inputs change. Pinball
+hashes the image and inputs independently. It cannot infer which inputs
+were used to produce an image. Never put production credentials or external
+mutable dependencies in the guest. QEMU executes local trusted images,
+and its CDP port is reachable by processes on the same host while the
+guest runs. Use a trusted single-user test host. An optional
+`quiesce_path` receives a POST before capture. Use it to finish background
+work and flush application state. An optional `restore_path` is checked
+with the restored browser session after capture to reject expired or
+otherwise unsuitable application state.
+
+The runtime reconnects to the existing tab through CDP without navigating
+or creating a browser context. HTTP operations use the guest's forwarded
+application port. The initial physical browser provider supports Chromium. Use replay for
+Firefox. For filesystem and SQLite operations, install
+[runtime/guest-adapter.py](../runtime/guest-adapter.py) in the guest, start it
+with a dedicated writable directory, and set
+`environment.qemu.guest_adapter_port = 9230`.
+
+```sh
+python3 guest-adapter.py --workspace /data --port 9230
+```
+
+The guest adapter resolves paths beneath the workspace and uses read-only
+connections for SQLite observations. Treat it as part of the trusted guest.
+Set the SQLite path relative to the configured workspace and keep that
+workspace inside the captured disk.
+
+
+## Inspect and manage snapshots
+
+```sh
+pinball branch list
+pinball branch build "Memory created"
+pinball cache list
+pinball cache stats
+pinball cache inspect "Memory created"
+pinball cache invalidate "Memory created"
+pinball cache prune
+pinball cache clear
+pinball run --no-cache
+```
+
+Cache commands accept `--root` and emit JSON. Inspect lists recorded branch,
+environment, matrix, and parent fingerprints. Compare entries to identify
+which component changed. A source-only leaf edit changes none of those
+components. Expired, corrupt, and incompatible artifacts are rebuilt from
+a usable ancestor. A failed branch assertion records a failure for the
+current invocation and blocks its descendants. Other branches can continue.
+
+Cache list and inspect entries include counted image bytes
+(accounted_bytes) and the VM state size reported inside QCOW2
+(vm_state_bytes). The VM state is already part of the image. Use cache stats
+for total accounted usage, quota, remaining quota, and actual free space on
+the cache filesystem. Older entries are inspected in place when possible.
+A null VM state size means it could not be obtained.
+
+Before building a missing branch, Pinball can estimate its size from a
+previous snapshot of that branch or a compatible parent. An estimate is
+advisory. Publication checks the actual candidate size under the quota lock,
+and rejection reports the candidate size, occupied quota, limit, and
+shortfall.
+
+By default snapshots live in a project namespace under
+`~/Library/Caches/pinball`. Set `environment.qemu.cache` to move that
+namespace to a different APFS volume. Snapshot directories require
+owner-only permissions. They can contain the complete application and
+browser session. Keep them outside version control. The quota conservatively
+counts the allocated bytes reported for each image, including shared
+APFS extents where the filesystem reports them for each file. Prune
+removes cold entries until usage is at or below half the configured quota.
+Active locks protect artifacts during cloning and branch construction.
+Prune also checks old staging and guest directories. It only removes
+directories it can lock and whose files have no open handles. A still-running
+orphan VM keeps its files until it exits.
+
+`--no-cache` uses temporary snapshots shared within the invocation.
+Those images are removed when the invocation finishes. Every test
+attempt receives its own clone even when prerequisites are reused.
+
+The physical suite's `--extended` option also runs with persistent caching
+disabled, starts two independent Pinball invocations against a cold branch
+chain, and checks dependency failure handling. Use the default run for
+persistence, leaf edits, manual invalidation, and corruption recovery.
+
+Changing the cache quota, free-space reserve, concurrency limit, or timeouts
+preserves snapshot identity. Moving the cache changes where Pinball searches
+for the same keys. Older Pinball versions used a different key format, so
+the first run after upgrading builds new snapshots. Use the cache commands
+to reclaim space from previous keys.
+
+Startup errors identify the failed stage, including QEMU boot, Chromium
+connection, and application readiness. For a bounded guest serial tail on
+startup failure, pass both flags when you run tests or build a branch.
+
+```sh
+pinball run --qemu-diagnostics --unsafe-artifacts
+```
+ Use `--redact-file PATH` to redact declared values, since
+guest output can contain other sensitive data. Browser navigation errors
+include a bounded Playwright message with URL credentials, queries, and
+fragments stripped.

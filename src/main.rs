@@ -1,5 +1,7 @@
 mod backend;
 mod diagnostic;
+mod environment;
+use environment::{manage_cache, project_cache, project_config, qemu_config, qemu_settings};
 mod language;
 mod semantics;
 
@@ -38,11 +40,102 @@ fn browser(v: &Value) -> bool {
             .is_some_and(|reads| reads.values().any(uses_browser))
         || nested(v).any(browser)
 }
+fn branch_ancestors<'a>(
+    scenario: &'a language::Scenario,
+    branches: &std::collections::BTreeMap<&str, &'a language::Scenario>,
+) -> Result<Vec<&'a language::Scenario>> {
+    let mut path = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    if scenario.branch {
+        seen.insert(scenario.name.as_str());
+    }
+    let mut current = scenario;
+    while let Some((name, source)) = &current.parent {
+        current = branches
+            .get(name.as_str())
+            .copied()
+            .with_context(|| format!("{source}: unknown parent branch {name:?}"))?;
+        if !seen.insert(name.as_str()) {
+            let chain = std::iter::once(scenario.name.as_str())
+                .chain(
+                    path.iter()
+                        .map(|ancestor: &&language::Scenario| ancestor.name.as_str()),
+                )
+                .chain(std::iter::once(name.as_str()))
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            bail!("{source}: cyclic branch dependency {chain}");
+        }
+        path.push(current);
+    }
+    path.reverse();
+    Ok(path)
+}
+
+fn effective_matrix<'a>(
+    declarations: impl IntoIterator<Item = &'a language::Scenario>,
+) -> Result<std::collections::BTreeMap<&'a str, &'a [String]>> {
+    let mut matrix = std::collections::BTreeMap::<&str, &[String]>::new();
+    for declaration in declarations {
+        for (dimension, values) in &declaration.matrix {
+            if let Some(allowed) = matrix.insert(dimension, values)
+                && values.iter().any(|value| !allowed.contains(value))
+            {
+                bail!(
+                    "{}: incompatible {dimension} matrix in {:?}",
+                    declaration.source,
+                    declaration.name
+                );
+            }
+        }
+    }
+    Ok(matrix)
+}
+
+fn resolve_groups(scenario: &language::Scenario, vocab: &semantics::Vocabulary) -> Result<Value> {
+    let mut groups = vec![];
+    for group in &scenario.steps {
+        let kind = match group.kind.as_str() {
+            "setup" => "setup",
+            "do" => "action",
+            "state" => "state",
+            _ => "observation",
+        };
+        let operations = group
+            .phrases
+            .iter()
+            .map(|phrase| {
+                let mut op = vocab.resolve(kind, phrase)?;
+                op["phrase"] = json!(phrase.text);
+                Ok(op)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        groups.push(json!({"kind":group.kind,"operations":operations}));
+    }
+    Ok(json!(groups))
+}
+
+fn branch_definition(
+    declaration: &language::Scenario,
+    vocab: &semantics::Vocabulary,
+) -> Result<Value> {
+    let groups = resolve_groups(declaration, vocab)?;
+    let signature = vocab.execution_signature(&groups).to_string();
+    Ok(json!({
+        "signature": signature,
+        "name": declaration.name, "source": declaration.source,
+        "parent": declaration.parent.as_ref().map(|p| &p.0),
+        "groups": groups, "matrix": declaration.matrix,
+    }))
+}
+
 fn compile(
     root: &Path,
     paths: Vec<PathBuf>,
     vocab: &semantics::Vocabulary,
     affected: Option<&str>,
+    build: Option<&str>,
+    timings: bool,
 ) -> Result<Value> {
     let start = Instant::now();
     let mut parsed = vec![];
@@ -50,41 +143,77 @@ fn compile(
         let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
         parsed.extend(language::parse(&relative, &fs::read_to_string(&path)?)?);
     }
+    if let Some(name) = build {
+        let source = parsed
+            .iter()
+            .find(|scenario| scenario.branch && scenario.name == name)
+            .with_context(|| format!("unknown branch {name:?}"))?
+            .source
+            .clone();
+        parsed.retain(|scenario| scenario.branch);
+        parsed.push(language::Scenario {
+            branch: false,
+            parent: Some((name.to_owned(), source.clone())),
+            name: format!("Build branch {name}"),
+            source,
+            steps: vec![],
+            matrix: vec![],
+        });
+    }
+    let mut branches = std::collections::BTreeMap::new();
+    for scenario in parsed.iter().filter(|scenario| scenario.branch) {
+        if let Some(previous) = branches.insert(scenario.name.as_str(), scenario) {
+            bail!(
+                "{}: duplicate branch {:?}, first defined at {}",
+                scenario.source,
+                scenario.name,
+                previous.source
+            );
+        }
+    }
+    for scenario in branches.values() {
+        let ancestors = branch_ancestors(scenario, &branches)?;
+        effective_matrix(ancestors.into_iter().chain(std::iter::once(*scenario)))?;
+    }
+    let mut branch_ir = std::collections::BTreeMap::new();
+    if parsed.iter().all(|scenario| scenario.branch) {
+        for declaration in branches.values() {
+            branch_ir.insert(
+                declaration.name.clone(),
+                branch_definition(declaration, vocab)?,
+            );
+        }
+    }
     let parsing = start.elapsed();
     let resolution = Instant::now();
     let mut tests = vec![];
-    for scenario in parsed {
-        let mut groups = vec![];
-        for group in scenario.steps {
-            let kind = match group.kind.as_str() {
-                "setup" => "setup",
-                "do" => "action",
-                "state" => "state",
-                _ => "observation",
-            };
-            let operations = group
-                .phrases
-                .iter()
-                .map(|phrase| {
-                    let mut op = vocab.resolve(kind, phrase)?;
-                    op["phrase"] = json!(phrase.text);
-                    Ok(op)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            groups.push(json!({"kind":group.kind,"operations":operations}));
+    for scenario in parsed.iter().filter(|scenario| !scenario.branch) {
+        let ancestors = branch_ancestors(scenario, &branches)?;
+        let groups = resolve_groups(scenario, vocab)?;
+        let mut uses_browser = browser(&groups);
+        let mut is_affected = affected.is_none_or(|id| contains(&groups, id));
+        let matrix = effective_matrix(ancestors.iter().copied().chain(std::iter::once(scenario)))?;
+        for declaration in &ancestors {
+            if !branch_ir.contains_key(&declaration.name) {
+                branch_ir.insert(
+                    declaration.name.clone(),
+                    branch_definition(declaration, vocab)?,
+                );
+            }
+            let resolved = &branch_ir[&declaration.name]["groups"];
+            uses_browser |= browser(resolved);
+            is_affected |= affected.is_some_and(|id| contains(resolved, id));
         }
-        let groups = json!(groups);
-        if affected.is_some_and(|id| !contains(&groups, id)) {
+        if !is_affected {
             continue;
         }
-        let uses_browser = browser(&groups);
         let mut browsers = vec![if uses_browser {
             json!("chromium")
         } else {
             Value::Null
         }];
         let mut appearances = vec!["light".to_string()];
-        for (dimension, values) in scenario.matrix {
+        for (dimension, values) in matrix {
             if dimension == "browser" {
                 if !uses_browser {
                     bail!(
@@ -92,12 +221,9 @@ fn compile(
                         scenario.source
                     );
                 }
-                browsers = values
-                    .into_iter()
-                    .map(|v| json!(v.to_lowercase()))
-                    .collect();
+                browsers = values.iter().map(|v| json!(v.to_lowercase())).collect();
             } else {
-                appearances = values;
+                appearances = values.to_vec();
             }
         }
         let environments: Vec<_> = browsers
@@ -108,16 +234,38 @@ fn compile(
                     .map(move |a| json!({"browser":b,"appearance":a}))
             })
             .collect();
-        tests.push(json!({"name":scenario.name,"source":scenario.source,"groups":groups,"browser":uses_browser,"environments":environments}));
+        tests.push(json!({"name":scenario.name,"source":scenario.source,"groups":groups,"browser":uses_browser,"environments":environments,"parent":scenario.parent.as_ref().map(|p| &p.0),"ancestors":ancestors.iter().map(|a| &a.name).collect::<Vec<_>>()}));
     }
-    if env::var_os("PINBALL_TIMINGS").is_some() {
+    if timings {
         eprintln!(
             "parse_us={} resolve_us={}",
             parsing.as_micros(),
             resolution.elapsed().as_micros()
         );
     }
-    Ok(json!({"version":1,"tests":tests}))
+    if branches.is_empty() {
+        for test in &mut tests {
+            let test = test.as_object_mut().unwrap();
+            test.remove("parent");
+            test.remove("ancestors");
+        }
+        Ok(json!({"version":1,"tests":tests}))
+    } else {
+        let config = project_config(root)?;
+        let provider = config
+            .get("environment")
+            .and_then(|v| v.get("provider"))
+            .and_then(toml::Value::as_str);
+        if !tests.is_empty() {
+            let required: std::collections::BTreeSet<_> = tests
+                .iter()
+                .flat_map(|test| test["ancestors"].as_array().unwrap())
+                .filter_map(Value::as_str)
+                .collect();
+            branch_ir.retain(|name, _| required.contains(name.as_str()));
+        }
+        Ok(json!({"version":2,"branches":branch_ir,"tests":tests,"provider":provider}))
+    }
 }
 fn save_if_missing(path: &Path, body: &str) -> Result<()> {
     if !path.exists() {
@@ -170,6 +318,7 @@ fn run_cache_key(root: &Path, paths: &[PathBuf], affected: Option<&str>) -> Resu
         include_str!("semantics.rs"),
         include_str!("backend.rs"),
         include_str!("diagnostic.rs"),
+        include_str!("environment.rs"),
         include_str!("../Cargo.lock"),
     ] {
         compiler_source.hash(&mut hash);
@@ -189,18 +338,38 @@ fn run_cache_key(root: &Path, paths: &[PathBuf], affected: Option<&str>) -> Resu
 fn run(args: &[String], json_output: bool) -> Result<u8> {
     let command = args.first().map(String::as_str).unwrap_or("help");
     let mut positional = None;
+    let mut cache_name = None;
     let mut options = std::collections::BTreeMap::new();
+    let mut flags = std::collections::BTreeSet::new();
+    let execution = matches!(command, "run" | "branch");
     let mut tokens = args.iter().skip(1).map(String::as_str);
     while let Some(token) = tokens.next() {
         match token {
             "--" if command == "run" => break,
             "--json" => continue,
+            "--no-cache" if command == "run" => continue,
+            "--timings" if matches!(command, "run" | "compile" | "check" | "explain") => {
+                flags.insert(token);
+                continue;
+            }
+            "--unsafe-artifacts" | "--qemu-diagnostics" if execution => {
+                flags.insert(token);
+                continue;
+            }
+            "--base-url" | "--redact-file" if execution => {}
             "--root" => {}
             "--runtime" if command == "init" => {}
             "--used-by" if command == "vocabulary" => {}
             "--affected" if matches!(command, "run" | "check" | "compile" | "explain") => {}
             other if other.starts_with('-') => bail!("unexpected option {other} for {command}"),
             path => {
+                if matches!(command, "cache" | "branch")
+                    && positional.is_some()
+                    && cache_name.is_none()
+                {
+                    cache_name = Some(path);
+                    continue;
+                }
                 if command == "init" || positional.replace(path).is_some() {
                     bail!("unexpected argument {path}");
                 }
@@ -217,10 +386,138 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     }
     let option = |name: &str| options.get(name).copied();
     let root = fs::canonicalize(option("--root").unwrap_or("."))?;
+    let unsafe_artifacts = flags.contains("--unsafe-artifacts");
+    let qemu_diagnostics = flags.contains("--qemu-diagnostics");
+    if qemu_diagnostics && !unsafe_artifacts {
+        bail!("--qemu-diagnostics requires --unsafe-artifacts");
+    }
+    let redact_file = option("--redact-file")
+        .map(fs::canonicalize)
+        .transpose()
+        .context("could not open --redact-file")?;
+    if let Some(path) = &redact_file {
+        fs::read_to_string(path).context("could not read --redact-file as UTF-8")?;
+    }
+    let run_options = json!({
+        "baseURL": option("--base-url"),
+        "unsafeArtifacts": unsafe_artifacts,
+        "qemuDiagnostics": qemu_diagnostics,
+        "redactFile": redact_file,
+    });
     if command == "help" || command == "--help" {
         println!(
-            "pinball <init|check|compile|run|vocabulary|explain|fmt> [path or query] [--root DIR] [--json]"
+            "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|doctor> [path or query] [--root DIR] [--json]"
         );
+        println!(
+            "Execution options: --base-url URL, --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH"
+        );
+        println!("Compiler timings: --timings");
+        return Ok(0);
+    }
+    if command == "doctor" {
+        let config = project_config(&root)?;
+        let qemu = Command::new("qemu-system-aarch64")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|result| result.status.success())
+            .map(|result| {
+                String::from_utf8_lossy(&result.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
+            });
+        let hvf = Command::new("sysctl")
+            .args(["-n", "kern.hv_support"])
+            .output()
+            .ok()
+            .is_some_and(|result| result.status.success() && result.stdout == b"1\n");
+        let memory_bytes = Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            });
+        let available_disk_bytes = Command::new("df")
+            .arg("-k")
+            .arg(&root)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .last()
+                    .and_then(|line| line.split_whitespace().nth(3))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .and_then(|value| value.checked_mul(1024))
+            });
+        let installed: std::collections::BTreeMap<_, _> = ["qemu-img", "node", "python3"]
+            .into_iter()
+            .map(|command| {
+                (
+                    command,
+                    Command::new(command)
+                        .arg("--version")
+                        .output()
+                        .is_ok_and(|output| output.status.success()),
+                )
+            })
+            .collect();
+        let guest = config
+            .get("environment")
+            .and_then(|c| c.get("qemu"))
+            .and_then(|c| qemu_settings(&root, c).ok());
+        let images: std::collections::BTreeMap<_, _> = ["kernel", "initrd", "disk"]
+            .into_iter()
+            .map(|key| {
+                (
+                    key,
+                    guest
+                        .as_ref()
+                        .and_then(|c| c.get(key))
+                        .and_then(Value::as_str)
+                        .is_some_and(|path| root.join(path).is_file()),
+                )
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "host":env::consts::OS, "architecture":env::consts::ARCH,
+                "hardware_virtualization":hvf,"qemu":qemu,"guest_inputs_available":images,
+            "host_memory_bytes":memory_bytes,"available_project_disk_bytes":available_disk_bytes,
+            "dependencies_installed":installed,
+                "snapshot_provider":"qemu requires macOS ARM64, HVF and a configured Chromium guest",
+                "replay_provider":"available with an isolated fixture",
+            }))?
+        );
+        return Ok(0);
+    }
+    if command == "cache" {
+        let op = positional.unwrap_or("list");
+        if !matches!(
+            op,
+            "list" | "stats" | "inspect" | "invalidate" | "prune" | "clear"
+        ) || (matches!(op, "inspect" | "invalidate") != cache_name.is_some())
+        {
+            bail!("pinball cache <list|stats|inspect NAME|invalidate NAME|prune|clear>");
+        }
+        let config = project_config(&root)?;
+        let settings = config
+            .get("environment")
+            .and_then(|value| value.get("qemu"))
+            .context("cache commands require [environment.qemu]")?;
+        let data = json!({"cache":project_cache(&root, settings.get("cache").and_then(toml::Value::as_str)),
+            "max_cache_gib":settings.get("max_cache_gib").and_then(toml::Value::as_integer).unwrap_or(8)});
+        let result = manage_cache(op, cache_name.unwrap_or(""), &data)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(0);
     }
     if command == "init" {
@@ -272,21 +569,115 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     }
     if !matches!(
         command,
-        "check" | "compile" | "run" | "explain" | "vocabulary"
+        "check" | "compile" | "run" | "explain" | "vocabulary" | "branch"
     ) {
         bail!("unknown command {command}");
     }
-    let input = root.join(positional.unwrap_or("tests"));
-    let paths = semantics::files(&input, "pinball")?;
-    if paths.is_empty() {
+    let build = if command == "branch" && positional == Some("build") {
+        Some(cache_name.context("pinball branch build requires a branch name")?)
+    } else {
+        None
+    };
+    if command == "branch" && build.is_none() {
+        if cache_name.is_some() {
+            bail!("pinball branch <list|graph|build NAME>");
+        }
+        let folder = root.join("branches");
+        let mut paths = vec![];
+        for path in [&folder, &root.join("tests")] {
+            if path.is_dir() {
+                paths.extend(semantics::files(path, "pinball")?);
+            }
+        }
+        let mode = positional.unwrap_or("list");
+        if !matches!(mode, "list" | "graph") {
+            bail!("pinball branch <list|graph|build NAME>");
+        }
+        let mut entries = std::collections::BTreeMap::new();
+        let mut leaves = vec![];
+        for path in paths {
+            let relative = path.strip_prefix(&root)?.to_string_lossy();
+            for declaration in language::parse(&relative, &fs::read_to_string(&path)?)? {
+                if declaration.branch {
+                    let name = declaration.name.clone();
+                    if let Some(previous) = entries.insert(name.clone(), declaration) {
+                        bail!(
+                            "duplicate branch {name:?}, first defined at {}",
+                            previous.source
+                        );
+                    }
+                } else if declaration.parent.is_some() {
+                    leaves.push(declaration);
+                }
+            }
+        }
+        let by_name = entries
+            .iter()
+            .map(|(name, entry)| (name.as_str(), entry))
+            .collect();
+        let mut rows = Vec::new();
+        let leaf_ancestry = leaves
+            .iter()
+            .map(|leaf| Ok((leaf, branch_ancestors(leaf, &by_name)?)))
+            .collect::<Result<Vec<_>>>()?;
+        for declaration in entries.values() {
+            let ancestors = branch_ancestors(declaration, &by_name)?;
+            let parent = declaration.parent.as_ref().map(|p| &p.0);
+            rows.push(
+                json!({"name":declaration.name,"parent":parent,"source":declaration.source,
+                "ancestors":ancestors.iter().map(|a| &a.name).collect::<Vec<_>>(),
+                    "tests":leaf_ancestry.iter().filter(|(_, parents)| parents.iter().any(|parent| parent.name == declaration.name))
+                        .map(|(test, _)| json!({"name":test.name,"source":test.source})).collect::<Vec<_>>() }),
+            );
+            if !json_output {
+                if mode == "graph"
+                    && let Some(parent) = parent
+                {
+                    println!("{parent:?} -> {:?}", declaration.name);
+                } else {
+                    println!("{}", declaration.name);
+                }
+            }
+        }
+        if json_output {
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        } else if mode == "graph" {
+            for leaf in leaves {
+                println!("{:?} -> test {:?}", leaf.parent.unwrap().0, leaf.name);
+            }
+        }
+        return Ok(0);
+    }
+    let input = root.join(if build.is_some() {
+        "tests"
+    } else {
+        positional.unwrap_or("tests")
+    });
+    let mut paths = if build.is_some() && !input.exists() {
+        vec![]
+    } else {
+        semantics::files(&input, "pinball")?
+    };
+    if paths.is_empty() && build.is_none() {
         bail!("{}: no .pinball files", input.display());
+    }
+    let branch_directory = root.join("branches");
+    if branch_directory.is_dir() {
+        for branch_path in semantics::files(&branch_directory, "pinball")? {
+            if !paths.contains(&branch_path) {
+                paths.push(branch_path);
+            }
+        }
     }
     let base = root.join(".pinball");
     let cached = if command == "run" {
         let key = run_cache_key(&root, &paths, option("--affected"))?;
         let output = base.join(&key);
-        if output.join("manifest.json").is_file() && output.join("playwright.config.ts").is_file() {
-            return execute(&root, &base, &output, args, json_output);
+        if !flags.contains("--timings")
+            && output.join("manifest.json").is_file()
+            && output.join("playwright.config.ts").is_file()
+        {
+            return execute(&root, &base, &output, args, json_output, &run_options);
         }
         Some(output)
     } else {
@@ -303,6 +694,8 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         paths,
         &vocab,
         option("--affected").or(option("--used-by")),
+        build,
+        flags.contains("--timings"),
     )?;
     if command == "vocabulary" {
         let id = option("--used-by").unwrap();
@@ -364,7 +757,17 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     }
     fs::create_dir_all(&base)?;
     let key = serde_json::to_string(&ir)?;
-    let output = cached.unwrap_or_else(|| base.join("compiled"));
+    let output = cached.unwrap_or_else(|| {
+        if build.is_some() {
+            use std::hash::{Hash, Hasher};
+            let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
+            key.hash(&mut fingerprint);
+            include_str!("backend.rs").hash(&mut fingerprint);
+            base.join(format!("branch-build-{:016x}", fingerprint.finish()))
+        } else {
+            base.join("compiled")
+        }
+    });
     if fs::read_to_string(output.join("manifest.json"))
         .ok()
         .as_deref()
@@ -388,7 +791,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         println!("{}", output.display());
         return Ok(0);
     }
-    execute(&root, &base, &output, args, json_output)
+    execute(&root, &base, &output, args, json_output, &run_options)
 }
 
 fn execute(
@@ -397,19 +800,60 @@ fn execute(
     output: &Path,
     args: &[String],
     json_output: bool,
+    run_options: &Value,
 ) -> Result<u8> {
-    let config: toml::Table = if root.join("pinball.toml").exists() {
-        fs::read_to_string(root.join("pinball.toml"))?.parse()?
-    } else {
-        toml::Table::new()
-    };
+    let config = project_config(root)?;
+    let ir: Value = serde_json::from_slice(&fs::read(output.join("pinball-ir.json"))?)?;
+    let needs_branches = ir["tests"]
+        .as_array()
+        .is_some_and(|tests| tests.iter().any(|scenario| scenario["parent"].is_string()));
+    let provider = config
+        .get("environment")
+        .and_then(|v| v.get("provider"))
+        .and_then(toml::Value::as_str);
+    let mut vm_config = None;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let run_dir = base.join(format!("qemu-run-{}-{nonce}", std::process::id()));
+    if needs_branches {
+        match provider {
+            Some("replay") if args.first().is_some_and(|arg| arg == "branch") => {
+                eprintln!("branch build requires a persistent snapshot provider");
+                return Ok(3);
+            }
+            Some("replay")
+                if config
+                    .get("fixture")
+                    .and_then(toml::Value::as_str)
+                    .is_some() => {}
+            Some("qemu") => match qemu_config(root, &config, &ir, &run_dir, args) {
+                Ok(settings) => vm_config = Some(settings),
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    return Ok(3);
+                }
+            },
+            _ => {
+                eprintln!(
+                    "branch execution requires a configured provider and an isolated application environment"
+                );
+                return Ok(3);
+            }
+        }
+    }
     let status_path = base.join(format!("status-{}", std::process::id()));
     let _ = fs::remove_file(&status_path);
-    let result = Command::new("pnpm")
+    let mut command = Command::new("pnpm");
+    if let Some(config) = &vm_config {
+        command.env("PINBALL_QEMU_CONFIG", config.to_string());
+    }
+    command
         .args(["exec", "playwright", "test", "--config"])
         .arg(output.join("playwright.config.ts"))
         .current_dir(root)
         .env("PINBALL_ROOT", root)
+        .env("PINBALL_RUN_OPTIONS", run_options.to_string())
         .env(
             "PINBALL_FIXTURE",
             config.get("fixture").and_then(|v| v.as_str()).unwrap_or(""),
@@ -425,11 +869,21 @@ fn execute(
                 .position(|a| a == "--")
                 .map(|i| &args[i + 1..])
                 .unwrap_or(&[]),
-        )
-        .status();
+        );
+    if let Some(config) = &vm_config {
+        command.arg(format!("--workers={}", config["max_concurrent"]));
+        command.arg(format!(
+            "--timeout={}",
+            config["timeout_seconds"].as_u64().unwrap() * 1000 * 3
+        ));
+    }
+    let result = command.status();
+    if vm_config.is_some() {
+        let _ = fs::remove_dir_all(run_dir);
+    }
     let assertion = fs::read_to_string(&status_path).is_ok_and(|s| s == "assertion");
     let _ = fs::remove_file(status_path);
-    if env::var("PINBALL_UNSAFE_ARTIFACTS").as_deref() != Ok("1") {
+    if run_options["unsafeArtifacts"] != true {
         let _ = fs::remove_dir_all(base.join(format!("artifacts-{}", std::process::id())));
     }
     Ok(match result {

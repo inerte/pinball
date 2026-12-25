@@ -1,0 +1,26 @@
+#!/bin/busybox sh
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+busybox mount -t devtmpfs devtmpfs /dev
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox modprobe virtio_mmio
+busybox modprobe virtio_blk
+exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
+busybox stty -echo
+value=original
+printf 'original' | busybox dd of=/dev/vda bs=16 count=1 conv=sync 2>/dev/null
+echo 'PROBE ready'
+while read -r command argument; do
+    case "$command" in
+        read)
+            disk=$(busybox dd if=/dev/vda bs=16 count=1 2>/dev/null | busybox tr -d '\000')
+            echo "PROBE value $value $disk"
+            ;;
+        write)
+            value="$argument"
+            printf '%s' "$argument" | busybox dd of=/dev/vda bs=16 count=1 conv=sync 2>/dev/null
+            busybox sync
+            echo 'PROBE written'
+            ;;
+    esac
+done

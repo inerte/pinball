@@ -1,0 +1,18 @@
+branch "Synthetic account exists"
+setup The synthetic account exists
+
+branch "Onboarding pending"
+from "Synthetic account exists"
+do I sign in
+expect I see the heading "Onboarding"
+
+branch "Onboarding completed"
+from "Synthetic account exists"
+setup Onboarding is complete
+do I sign in
+expect I see the heading "Chat history"
+
+branch "Memory created"
+from "Onboarding pending"
+do I save "Original memory"
+expect The saved memory is "Original memory"

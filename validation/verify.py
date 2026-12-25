@@ -1,4 +1,5 @@
 """Validate public CLI paths, isolated negative inputs, and packaged adoption."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("PINBALL_BIN", ROOT / "target/debug/pinball")).resolve()
+parser = argparse.ArgumentParser()
+parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/pinball")
+BIN = parser.parse_args().binary.resolve()
 NEGATIVE = ROOT / "validation/negative"
 
 
@@ -32,6 +35,19 @@ assert "missing value" in run(tasks, "run", "--affected", code=2)
 assert "unexpected argument" in run(tasks, "check", "tests", "extra", code=2)
 missing = subprocess.run([BIN, "check", "--root", tasks, "tests/missing.pinball"], capture_output=True, text=True)
 assert missing.returncode == 2 and "missing.pinball" in missing.stderr
+branching = ROOT / "examples/branching"
+graph = json.loads(run(branching, "branch", "graph", "--json"))
+memory = next(branch for branch in graph if branch["name"] == "Memory created")
+assert memory["ancestors"] == ["Synthetic account exists", "Onboarding pending"]
+assert "Seeded chat" in run(branching, "explain", "--affected", "onboarded")
+assert "Edit a memory" not in run(branching, "explain", "--affected", "onboarded").split('"tests":', 1)[1]
+for attempt in range(2):
+    replay = results(subprocess.check_output(
+        [BIN, "run", "--root", branching, "--json", "--", "--workers=2"],
+        text=True,
+    ))
+    passed = [test for test in replay if test.get("type") == "test" and test.get("status") == "passed"]
+    assert len(passed) == 6 and all("Replay branch" in json.dumps(test["steps"]) for test in passed)
 backend = results(run(tasks, "run", "--json", env={"PLAYWRIGHT_BROWSERS_PATH": "/nonexistent-pinball-browsers"}))
 assert sum(event.get("status") == "passed" and event["type"] == "test" for event in backend) == 2
 bank = results(run(banking, "run", "--json"))
@@ -39,7 +55,7 @@ assert {item["environment"] for item in bank if item.get("title") == "Transfer $
     "chromium-light", "chromium-dark", "firefox-light", "firefox-dark"
 }
 assert len([event for event in bank if event["type"] == "test"]) == 5
-defect = run(banking, "run", code=1, env={"BANKING_DEFECT": "1", "PINBALL_UNSAFE_ARTIFACTS": "1"})
+defect = run(banking, "run", "--unsafe-artifacts", code=1, env={"BANKING_DEFECT": "1"})
 for text in ("display-balance", "Expected equals 7500", 'Observed "$74.00"', "tests/transfer.pinball:", "semantics/banking.toml:", "trace.zip", ".png"):
     assert text in defect, defect
 
@@ -50,6 +66,46 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
     rejected = results(run(banking, "run", str(mismatch), "--json", code=1))[0]
     assert "authenticated" in rejected["errors"][0], rejected
     assert "browser.fill" not in json.dumps(rejected["steps"])
+    branched = scratch / "branching"
+    shutil.copytree(branching, branched, ignore=shutil.ignore_patterns(".pinball", "node_modules"))
+    branches = branched / "branches" / "account.pinball"
+    original = branches.read_text()
+    for change, diagnostic in (
+        (original.replace('from "Synthetic account exists"', 'from "Missing"', 1), "unknown parent"),
+        (original.replace('from "Synthetic account exists"', 'from "Memory created"', 1), "cyclic branch"),
+        (original + '\nbranch "Memory created"\ndo I sign in\n', "duplicate branch"),
+        (original.replace('branch "Onboarding pending"\nfrom "Synthetic account exists"',
+                          'branch "Onboarding pending"\nfrom "Synthetic account exists"\n'
+                          'matrix\n  browser\n    Firefox', 1).replace('branch "Memory created"\nfrom "Onboarding pending"',
+                          'branch "Memory created"\nfrom "Onboarding pending"\n'
+                          'matrix\n  browser\n    Chromium', 1), "incompatible browser matrix"),
+    ):
+        branches.write_text(change)
+        assert diagnostic in run(branched, "check", code=2)
+
+    branches.write_text(original)
+    (branched / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
+    (branched / "semantics" / "navigation.toml").write_text("""
+[[operation]]
+id = "unsafe-port-navigation"
+kind = "action"
+phrase = "Navigate to the unavailable page"
+steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-me#hidden" }]
+""")
+    (branched / "tests" / "navigation.pinball").write_text(
+        'test "Navigation diagnostics"\ndo Navigate to the unavailable page\n')
+    failed_navigation = run(branched, "run", "tests/navigation.pinball", "--json", code=1)
+    assert "ERR_UNSAFE_PORT" in failed_navigation and "browser.goto failed" in failed_navigation
+    assert "remove-me" not in failed_navigation and "#hidden" not in failed_navigation
+
+    # Cache management must work without dispatching commands to the installed runtime.
+    older = scratch / "older-provider"
+    older.mkdir()
+    (older / "pinball.toml").write_text('[environment.qemu]\ncache = "./cache"\nmax_cache_gib = 3\n')
+    empty = json.loads(run(older, "cache", "stats", "--json"))
+    assert empty["quota_bytes"] == 3 * 1024**3 and empty["snapshot_count"] == 0
+    assert json.loads(run(older, "cache", "list", "--json")) == []
+
     copy = scratch / "tasks"
     shutil.copytree(tasks, copy, ignore=shutil.ignore_patterns(".pinball", "node_modules", "test-results"))
     (copy / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)

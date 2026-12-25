@@ -65,6 +65,25 @@ both the displayed balance and the fee check fail.
 BANKING_DEFECT=1 target/debug/pinball run --root examples/banking
 ```
 
+## Branch from a reusable environment
+
+Place reusable prerequisites in `branches/` and keep each outcome in its own
+test. Descendants can edit or delete the same seeded item independently.
+
+```text
+test "Delete a memory"
+from "Memory created"
+
+do I delete the memory
+do I reopen the memory
+expect The saved memory is ""
+```
+
+The [branching example](examples/branching) can run in isolated replay mode.
+On Apple Silicon, the QEMU provider also supports persistent Linux ARM64
+snapshots with a running Chromium instance. See the
+[environment setup and cache guide](docs/branches.md).
+
 ## Review what a test exercises
 
 The application owns the vocabulary. Search for existing phrases, inspect
@@ -122,6 +141,5 @@ for the trust boundaries around fixtures, observations, and artifacts.
 Rename `behavior.toml` to `pinball.toml` and scenario files from
 `.behavior` to `.pinball`. Install the Pinball CLI and replace the
 `behavior-runtime` dependency with the packaged `pinball-runtime`.
-Update scripts to invoke `pinball` and use the `PINBALL_` environment
-variable prefix. Add `.pinball/` to your Git ignore rules. Pinball builds
+Update scripts to invoke `pinball` and pass execution options as CLI flags. Add `.pinball/` to your Git ignore rules. Pinball builds
 a fresh cache on its first run.
