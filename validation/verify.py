@@ -98,6 +98,51 @@ steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-
     assert "ERR_UNSAFE_PORT" in failed_navigation and "browser.goto failed" in failed_navigation
     assert "remove-me" not in failed_navigation and "#hidden" not in failed_navigation
 
+    app_file = branched / "app.mjs"
+    app_file.write_text(app_file.read_text().replace(
+        "return send(200, '<h1>' + (account.onboarded ? 'Memory' : 'Onboarding') + '</h1>'",
+        "return send(200, '<title>Memory</title><h1>' + (account.onboarded ? 'Memory' : 'Onboarding') + '</h1>'",
+    ))
+    (branched / "semantics" / "browser-reads.toml").write_text("""
+[[operation]]
+id = "title-is-memory"
+kind = "observation"
+phrase = "The page title is Memory"
+read = { op = "browser.title" }
+compare = { equals = "Memory" }
+
+[[operation]]
+id = "path-is-memory"
+kind = "observation"
+phrase = "The page path is /memory"
+read = { op = "browser.url", part = "pathname" }
+compare = { equals = "/memory" }
+
+[[operation]]
+id = "url-contains-memory"
+kind = "observation"
+phrase = "The full URL contains /memory"
+read = { op = "browser.url" }
+compare = { contains = "/memory" }
+
+[[operation]]
+id = "input-has-original"
+kind = "observation"
+phrase = "The memory input has Original memory"
+read = { op = "browser.value", locator = { label = "Memory text" } }
+compare = { equals = "Original memory" }
+""")
+    (branched / "tests" / "browser-reads.pinball").write_text("""test "Browser observation primitives"
+from "Memory created"
+expect
+  The page title is Memory
+  The page path is /memory
+  The full URL contains /memory
+  The memory input has Original memory
+""")
+    reads_result = results(run(branched, "run", "tests/browser-reads.pinball", "--json"))
+    assert any(event.get("type") == "test" and event.get("status") == "passed" for event in reads_result), reads_result
+
     # Cache management must work without dispatching commands to the installed runtime.
     older = scratch / "older-provider"
     older.mkdir()

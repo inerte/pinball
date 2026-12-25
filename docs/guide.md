@@ -90,7 +90,7 @@ eventually consistent evidence. Omit it for a single read.
 
 | Adapter | Operations and arguments |
 | --- | --- |
-| Browser | `browser.goto` takes `path`. `browser.click`, `browser.fill`, `browser.select`, `browser.text`, `browser.attribute`, `browser.visible`, and `browser.enabled` take `locator`. Fill and select also take `value`, and attribute takes `name`. Setup can use `browser.cookie` with `name` and `value`. |
+| Browser | `browser.goto` takes `path`. `browser.title` and `browser.url` take no locator (`browser.url` accepts optional `part = "pathname"` or `"path"`, defaulting to `"href"`). `browser.click`, `browser.fill`, `browser.select`, `browser.text`, `browser.value`, `browser.attribute`, `browser.visible`, and `browser.enabled` take `locator`. Fill and select also take `value`, and attribute takes `name`. Setup can use `browser.cookie` with `name` and `value`. |
 | HTTP | `http.request` takes `path`, optional `method`, `headers`, JSON `body`, and expected `status` (default 200). `http.read` allows GET or HEAD with optional `result = "status"` or `"text"`, or JSON `field` as a JSON Pointer. Browser scenarios share cookies with the page. |
 | SQLite | `sqlite.exec` is a setup primitive. `sqlite.read` returns one scalar by default, or rows with `result = "rows"`. Both take `sql`, optional positional `args`, and optional `path` relative to the fixture directory. The default is `app.sqlite`. |
 | Filesystem | `fs.exists`, `fs.text`, `fs.size`, and `fs.modified` take a fixture-relative `path`. Modification time is in milliseconds. |

@@ -203,6 +203,14 @@ async function read(ctx: Context, p: Data): Promise<unknown> {
       }
     }
     case 'browser.text': return (await locator(ctx.page!,p.locator).innerText({timeout:1000})).trim();
+    case 'browser.title': return ctx.page!.title();
+    case 'browser.url': {
+      const href = ctx.page!.url();
+      if (!p.part || p.part === 'href') return href;
+      const parsed = new URL(href);
+      return p.part === 'pathname' ? parsed.pathname : parsed.pathname + parsed.search;
+    }
+    case 'browser.value': return locator(ctx.page!,p.locator).inputValue({timeout:1000});
     case 'browser.attribute': return locator(ctx.page!,p.locator).getAttribute(p.name,{timeout:1000});
     case 'browser.visible': return locator(ctx.page!,p.locator).isVisible();
     case 'browser.enabled': return locator(ctx.page!,p.locator).isEnabled({timeout:1000});

@@ -111,6 +111,9 @@ fn allowed(kind: &str, primitive: &str) -> bool {
         "observation" => matches!(
             primitive,
             "browser.text"
+                | "browser.title"
+                | "browser.url"
+                | "browser.value"
                 | "browser.attribute"
                 | "browser.visible"
                 | "browser.enabled"
@@ -583,9 +586,18 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
     if op == "http.read" && !matches!(value["method"].as_str().unwrap_or("GET"), "GET" | "HEAD") {
         bail!("http.read requires GET or HEAD");
     }
+    if op == "browser.url"
+        && !matches!(
+            value["part"].as_str().unwrap_or("href"),
+            "href" | "path" | "pathname"
+        )
+    {
+        bail!("browser.url part must be href, path, or pathname");
+    }
     let required: &[&str] = match op {
         "browser.goto" | "http.read" | "http.request" | "fs.exists" | "fs.text" | "fs.size"
         | "fs.modified" => &["path"],
+        "browser.title" | "browser.url" => &[],
         "browser.cookie" => &["name", "value"],
         "browser.fill" | "browser.select" => &["locator", "value"],
         "browser.attribute" => &["locator", "name"],
@@ -743,4 +755,28 @@ fn observational_capabilities_reject_mutation_and_dynamic_sql() {
         )
         .is_err()
     );
+    assert!(validate_primitive("observation", &json!({"op":"browser.title"})).is_ok());
+    assert!(validate_primitive("observation", &json!({"op":"browser.url"})).is_ok());
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"browser.url","part":"pathname"})
+        )
+        .is_ok()
+    );
+    assert!(validate_primitive("observation", &json!({"op":"browser.url","part":"path"})).is_ok());
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"browser.value","locator":{"label":"Name"}})
+        )
+        .is_ok()
+    );
+    assert!(validate_primitive("observation", &json!({"op":"browser.url","part":"host"})).is_err());
+    assert!(validate_primitive("observation", &json!({"op":"browser.value"})).is_err());
+    for kind in ["action", "setup"] {
+        for op in ["browser.title", "browser.url", "browser.value"] {
+            assert!(validate_primitive(kind, &json!({"op": op})).is_err());
+        }
+    }
 }
