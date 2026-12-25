@@ -29,14 +29,14 @@ Use synthetic data. Query the framework guide for adapter arguments,
 matrix rules, packaging, and optional diagnostics.
 
 
-Search for reusable prerequisites with \`pinball branch list\` and inspect
-their ancestry with \`pinball branch graph\`. Put expensive prerequisites in
-named branches using \`from\` across files. Keep tests of how a prerequisite
+Search for reusable prerequisites with `pinball branch list` and inspect
+their ancestry with `pinball branch graph`. Put expensive prerequisites in
+named branches using `from` across files. Keep tests of how a prerequisite
 is created separate from tests that consume the resulting environment.
 
 Keep scenarios independent and eligible to run concurrently. Treat shared
 database writes and cross-test browser state as environment isolation issues.
 Preserve assertion strength while diagnosing the underlying failure. Use the
 branching guide to configure guest dependencies, readiness checks, and
-fingerprint inputs. Check \`pinball doctor\` and \`pinball cache inspect\` before
-invalidating a branch. \`pinball explain\` shows the branch and test operations.
+fingerprint inputs. Check `pinball doctor` and `pinball cache inspect` before
+invalidating a branch. `pinball explain` shows the branch and test operations.

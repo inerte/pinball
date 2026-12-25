@@ -181,14 +181,21 @@ pub fn qemu_config(
     Ok(result)
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 pub fn project_cache(root: &Path, cache: Option<&str>) -> PathBuf {
-    use std::hash::{Hash, Hasher};
     let base = cache.map(|p| root.join(p)).unwrap_or_else(|| {
         PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("Library/Caches/pinball")
     });
-    let mut namespace = std::collections::hash_map::DefaultHasher::new();
-    root.hash(&mut namespace);
-    base.join(format!("{:016x}", namespace.finish()))
+    let namespace = fnv1a_64(root.as_os_str().as_encoded_bytes());
+    base.join(format!("{namespace:016x}"))
 }
 
 pub fn qemu_tool(root: &Path, arguments: &[&str], settings: &Value) -> Result<Value> {
@@ -243,4 +250,12 @@ fn run_qemu_command(mut command: Command, settings: &Value) -> Result<Value> {
         );
     }
     Ok(serde_json::from_slice(&result.stdout)?)
+}
+
+#[test]
+fn project_cache_uses_stable_namespace_hash() {
+    let first = project_cache(Path::new("/tmp/pinball-example"), Some("/tmp/cache"));
+    assert_eq!(first, Path::new("/tmp/cache/52ac78945c99135d"));
+    let second = project_cache(Path::new("/tmp/pinball-other"), Some("/tmp/cache"));
+    assert_ne!(first, second);
 }

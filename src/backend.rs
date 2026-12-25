@@ -141,13 +141,10 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         })
         .collect();
     let config = format!(
-        "import {{ defineConfig }} from '@playwright/test';\nimport {{ Reporter }} from 'pinball-runtime';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[['./reporter.ts']], projects:{}, use:{{actionTimeout:5000, navigationTimeout:5000, trace:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'retain-on-failure':'off', screenshot:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'only-on-failure':'off'}}}});\n",
+        "import {{ defineConfig }} from '@playwright/test';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[['./reporter.ts']], projects:{}, use:{{actionTimeout:5000, navigationTimeout:5000, trace:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'retain-on-failure':'off', screenshot:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'only-on-failure':'off'}}}});\n",
         serde_json::to_string_pretty(&projects)?
     );
-    fs::write(
-        dir.join("playwright.config.ts"),
-        config.replace("import { Reporter } from 'pinball-runtime';\n", ""),
-    )?;
+    fs::write(dir.join("playwright.config.ts"), config)?;
     fs::write(
         dir.join("reporter.ts"),
         "export { Reporter as default } from 'pinball-runtime';\n",
