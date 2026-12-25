@@ -11,8 +11,125 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::Instant,
+    time::{Duration, Instant, SystemTime},
 };
+
+const KEEP_COMPILED_RUNS: usize = 5;
+const AUTO_PRUNE_MIN_AGE: Duration = Duration::from_secs(3600);
+const TRANSIENT_MIN_AGE: Duration = Duration::from_secs(3600);
+
+fn is_hex16(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_compiled_run_dir(name: &str) -> bool {
+    name.strip_prefix("run-").is_some_and(is_hex16)
+        || name.strip_prefix("branch-build-").is_some_and(is_hex16)
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_transient_leftover(name: &str, is_dir: bool) -> bool {
+    (is_dir && name.strip_prefix("build-").is_some_and(is_digits))
+        || (is_dir
+            && name
+                .strip_prefix("qemu-run-")
+                .and_then(|rest| rest.split_once('-'))
+                .is_some_and(|(a, b)| is_digits(a) && is_digits(b)))
+        || (!is_dir && name.strip_prefix("status-").is_some_and(is_digits))
+}
+
+fn touch_compiled_dir(dir: &Path) {
+    if let Ok(file) = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("manifest.json"))
+    {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+fn compiled_last_used(path: &Path) -> SystemTime {
+    path.join("manifest.json")
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .or_else(|_| path.metadata().and_then(|meta| meta.modified()))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn prune_compiled_cache(
+    base: &Path,
+    keep_current: Option<&Path>,
+    keep_count: usize,
+    min_age: Duration,
+    clear: bool,
+) -> Vec<String> {
+    if !base.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let now = SystemTime::now();
+    let keep_name = keep_current.and_then(|p| p.file_name().and_then(|n| n.to_str()));
+    let keep_others = if clear {
+        0
+    } else if keep_name.is_some_and(is_compiled_run_dir) {
+        keep_count.saturating_sub(1)
+    } else {
+        keep_count
+    };
+
+    let mut compiled = Vec::new();
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if keep_current == Some(path.as_path()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if file_type.is_dir() && is_compiled_run_dir(&name) {
+            compiled.push((compiled_last_used(&path), name, path));
+        } else if clear && file_type.is_dir() && name == "compiled" {
+            if fs::remove_dir_all(&path).is_ok() {
+                removed.push(name);
+            }
+        } else if is_transient_leftover(&name, file_type.is_dir()) {
+            let mtime = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(now);
+            if now.duration_since(mtime).unwrap_or(Duration::ZERO) >= TRANSIENT_MIN_AGE {
+                let deleted = if file_type.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                };
+                if deleted.is_ok() {
+                    removed.push(name);
+                }
+            }
+        }
+    }
+
+    compiled.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (mtime, name, path) in compiled.into_iter().skip(keep_others) {
+        if now.duration_since(mtime).unwrap_or(Duration::ZERO) >= min_age
+            && fs::remove_dir_all(&path).is_ok()
+        {
+            removed.push(name);
+        }
+    }
+    removed.sort();
+    removed
+}
 
 fn contains(v: &Value, id: &str) -> bool {
     v["id"].as_str() == Some(id) || nested(v).any(|node| contains(node, id))
@@ -510,10 +627,32 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             bail!("pinball cache <list|stats|inspect NAME|invalidate NAME|prune|clear>");
         }
         let config = project_config(&root)?;
-        let settings = config
+        let qemu_settings = config
             .get("environment")
-            .and_then(|value| value.get("qemu"))
-            .context("cache commands require [environment.qemu]")?;
+            .and_then(|value| value.get("qemu"));
+        if matches!(op, "prune" | "clear") {
+            let clear = op == "clear";
+            let compiled_removed = prune_compiled_cache(
+                &root.join(".pinball"),
+                None,
+                if clear { 0 } else { KEEP_COMPILED_RUNS },
+                Duration::ZERO,
+                clear,
+            );
+            let mut result = if let Some(settings) = qemu_settings {
+                let data = json!({"cache":project_cache(&root, settings.get("cache").and_then(toml::Value::as_str)),
+                    "max_cache_gib":settings.get("max_cache_gib").and_then(toml::Value::as_integer).unwrap_or(8)});
+                manage_cache(op, "", &data)?
+            } else {
+                json!({"removed": [], "active": [], "abandoned_removed": []})
+            };
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("compiled_removed".into(), json!(compiled_removed));
+            }
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(0);
+        }
+        let settings = qemu_settings.context("cache commands require [environment.qemu]")?;
         let data = json!({"cache":project_cache(&root, settings.get("cache").and_then(toml::Value::as_str)),
             "max_cache_gib":settings.get("max_cache_gib").and_then(toml::Value::as_integer).unwrap_or(8)});
         let result = manage_cache(op, cache_name.unwrap_or(""), &data)?;
@@ -844,6 +983,7 @@ fn execute(
     }
     let status_path = base.join(format!("status-{}", std::process::id()));
     let _ = fs::remove_file(&status_path);
+    touch_compiled_dir(output);
     let mut command = Command::new("pnpm");
     if let Some(config) = &vm_config {
         command.env("PINBALL_QEMU_CONFIG", config.to_string());
@@ -886,6 +1026,13 @@ fn execute(
     if run_options["unsafeArtifacts"] != true {
         let _ = fs::remove_dir_all(base.join(format!("artifacts-{}", std::process::id())));
     }
+    let _ = prune_compiled_cache(
+        base,
+        Some(output),
+        KEEP_COMPILED_RUNS,
+        AUTO_PRUNE_MIN_AGE,
+        false,
+    );
     Ok(match result {
         Ok(status) if status.success() => 0,
         Ok(_) if assertion => 1,
@@ -911,5 +1058,156 @@ fn main() -> ExitCode {
             }
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "pinball-prune-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn create_compiled(base: &Path, name: &str, age: Duration) -> PathBuf {
+        let dir = base.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("manifest.json");
+        fs::write(&manifest, "{}").unwrap();
+        let ts = SystemTime::now() - age;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .unwrap()
+            .set_modified(ts)
+            .unwrap();
+        dir
+    }
+
+    #[test]
+    fn auto_prune_keeps_recent_and_unrelated_entries() {
+        let base = temp_dir("auto");
+        let old1 = "run-0000000000000001";
+        let old2 = "run-0000000000000002";
+        let old3 = "run-0000000000000003";
+        let old4 = "run-0000000000000004";
+        let fresh1 = "run-0000000000000005";
+        let fresh2 = "run-0000000000000006";
+        let current_name = "run-0000000000000007";
+        create_compiled(&base, old1, Duration::from_secs(7200 + 40));
+        create_compiled(&base, old2, Duration::from_secs(7200 + 30));
+        create_compiled(&base, old3, Duration::from_secs(7200 + 20));
+        create_compiled(&base, old4, Duration::from_secs(7200 + 10));
+        create_compiled(&base, fresh1, Duration::from_secs(300));
+        create_compiled(&base, fresh2, Duration::from_secs(60));
+        let current = create_compiled(&base, current_name, Duration::from_secs(9000));
+
+        for unrelated in ["managed-environment", "snapshots", "artifacts-42"] {
+            fs::create_dir_all(base.join(unrelated)).unwrap();
+        }
+
+        // keep_count = 5: keep current (1) + 4 others (fresh2, fresh1, old4, old3);
+        // remove old1 and old2 (>1h old).
+        let removed = prune_compiled_cache(&base, Some(&current), 5, AUTO_PRUNE_MIN_AGE, false);
+        assert_eq!(removed, vec![old1.to_string(), old2.to_string()]);
+        assert!(current.is_dir());
+        assert!(base.join(fresh1).is_dir());
+        assert!(base.join(fresh2).is_dir());
+        assert!(base.join(old3).is_dir());
+        assert!(base.join(old4).is_dir());
+        assert!(!base.join(old1).exists());
+        assert!(!base.join(old2).exists());
+        for unrelated in ["managed-environment", "snapshots", "artifacts-42"] {
+            assert!(base.join(unrelated).is_dir());
+        }
+
+        // Fresh excess entries below min_age are retained.
+        let extra_fresh = "run-0000000000000008";
+        create_compiled(&base, extra_fresh, Duration::from_secs(120));
+        let removed = prune_compiled_cache(&base, Some(&current), 5, AUTO_PRUNE_MIN_AGE, false);
+        assert_eq!(removed, vec![old3.to_string()]);
+        assert!(base.join(extra_fresh).is_dir());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn explicit_prune_and_clear_manage_compiled_and_stale_transient_entries() {
+        let base = temp_dir("explicit");
+        for i in 1..=5 {
+            create_compiled(
+                &base,
+                &format!("run-000000000000000{i}"),
+                Duration::from_secs(600 - i * 10),
+            );
+        }
+        create_compiled(
+            &base,
+            "branch-build-00000000000000aa",
+            Duration::from_secs(30),
+        );
+        create_compiled(
+            &base,
+            "branch-build-00000000000000bb",
+            Duration::from_secs(20),
+        );
+        fs::create_dir_all(base.join("compiled")).unwrap();
+        fs::create_dir_all(base.join("managed-environment")).unwrap();
+
+        let old_ts = SystemTime::now() - Duration::from_secs(7200);
+        for dir in ["build-123", "qemu-run-1-2"] {
+            let p = base.join(dir);
+            fs::create_dir_all(&p).unwrap();
+            fs::File::open(&p).unwrap().set_modified(old_ts).unwrap();
+        }
+        let old_status = base.join("status-123");
+        fs::write(&old_status, "").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old_status)
+            .unwrap()
+            .set_modified(old_ts)
+            .unwrap();
+        let fresh_status = base.join("status-456");
+        fs::write(&fresh_status, "").unwrap();
+
+        let removed = prune_compiled_cache(&base, None, 5, Duration::ZERO, false);
+        assert_eq!(
+            removed,
+            vec![
+                "build-123",
+                "qemu-run-1-2",
+                "run-0000000000000001",
+                "run-0000000000000002",
+                "status-123",
+            ]
+        );
+        assert!(fresh_status.is_file());
+        assert!(base.join("compiled").is_dir());
+        assert!(base.join("managed-environment").is_dir());
+
+        let cleared = prune_compiled_cache(&base, None, 0, Duration::ZERO, true);
+        assert_eq!(
+            cleared,
+            vec![
+                "branch-build-00000000000000aa",
+                "branch-build-00000000000000bb",
+                "compiled",
+                "run-0000000000000003",
+                "run-0000000000000004",
+                "run-0000000000000005",
+            ]
+        );
+        assert!(base.join("managed-environment").is_dir());
+        assert!(fresh_status.is_file());
+        let _ = fs::remove_dir_all(&base);
     }
 }

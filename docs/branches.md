@@ -212,6 +212,12 @@ Prune also checks old staging and guest directories. It only removes
 directories it can lock and whose files have no open handles. A still-running
 orphan VM keeps its files until it exits.
 
+`pinball run` and `pinball branch build` automatically prune stale compiled
+run caches in `.pinball/` beyond the latest 5 (older than one hour).
+`pinball cache prune` and `pinball cache clear` also prune compiled run
+directories (and work on projects without `[environment.qemu]`) without
+touching guest images or artifacts.
+
 `--no-cache` uses temporary snapshots shared within the invocation.
 Those images are removed when the invocation finishes. Every test
 attempt receives its own clone even when prerequisites are reused.

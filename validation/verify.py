@@ -105,6 +105,26 @@ steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-
     empty = json.loads(run(older, "cache", "stats", "--json"))
     assert empty["quota_bytes"] == 3 * 1024**3 and empty["snapshot_count"] == 0
     assert json.loads(run(older, "cache", "list", "--json")) == []
+    import time
+    older_pinball = older / ".pinball"
+    older_pinball.mkdir(exist_ok=True)
+    (older_pinball / "managed-environment").mkdir()
+    now = time.time()
+    for i in range(1, 8):
+        entry = older_pinball / f"run-000000000000000{i}"
+        entry.mkdir()
+        manifest = entry / "manifest.json"
+        manifest.write_text("{}")
+        ts = now - (8 - i) * 60
+        os.utime(manifest, (ts, ts))
+    pruned = json.loads(run(older, "cache", "prune", "--json"))
+    assert pruned["compiled_removed"] == ["run-0000000000000001", "run-0000000000000002"], pruned
+    assert (older_pinball / "managed-environment").is_dir()
+    assert sorted(p.name for p in older_pinball.glob("run-*")) == [f"run-000000000000000{i}" for i in range(3, 8)]
+    cleared = json.loads(run(older, "cache", "clear", "--json"))
+    assert cleared["compiled_removed"] == [f"run-000000000000000{i}" for i in range(3, 8)], cleared
+    assert list(older_pinball.glob("run-*")) == []
+    assert (older_pinball / "managed-environment").is_dir()
 
     copy = scratch / "tasks"
     shutil.copytree(tasks, copy, ignore=shutil.ignore_patterns(".pinball", "node_modules", "test-results"))
@@ -145,6 +165,8 @@ steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-
     assert "JSON field is missing" in run(copy, "run", "tests/export.pinball", code=1)
     definitions.write_text(before)
     run(copy, "run", "tests/export.pinball")
+    non_qemu_prune = json.loads(run(copy, "cache", "prune", "--json"))
+    assert non_qemu_prune["removed"] == [] and isinstance(non_qemu_prune["compiled_removed"], list), non_qemu_prune
 
     subprocess.check_output(["pnpm", "pack", "--pack-destination", str(scratch)], cwd=ROOT / "runtime", text=True)
     archive = next(scratch.glob("*.tgz"))
