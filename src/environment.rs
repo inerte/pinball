@@ -198,21 +198,66 @@ pub fn project_cache(root: &Path, cache: Option<&str>) -> PathBuf {
     base.join(format!("{namespace:016x}"))
 }
 
-pub fn qemu_tool(root: &Path, arguments: &[&str], settings: &Value) -> Result<Value> {
-    let path = Command::new("node").args(["--input-type=module", "-e",
-        "import {fileURLToPath} from 'node:url'; console.log(fileURLToPath(new URL('./qemu.py', import.meta.resolve('pinball-runtime'))))"])
-        .current_dir(root).output()?;
-    if !path.status.success() {
+fn runtime_script(root: &Path, name: &str) -> Result<PathBuf> {
+    let output = Command::new("node")
+        .args([
+            "--input-type=module",
+            "-e",
+            "import {fileURLToPath} from 'node:url'; console.log(fileURLToPath(new URL('./' + process.argv[1], import.meta.resolve('pinball-runtime'))))",
+            "--",
+            name,
+        ])
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
         bail!(
-            "could not find packaged QEMU provider: {}",
-            String::from_utf8_lossy(&path.stderr)
+            "could not find packaged runtime script {name}: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
+    let path = PathBuf::from(String::from_utf8(output.stdout)?.trim());
+    if !path.is_file() {
+        bail!("installed pinball-runtime does not include {name}; update pinball-runtime");
+    }
+    Ok(path)
+}
+
+pub fn qemu_tool(root: &Path, arguments: &[&str], settings: &Value) -> Result<Value> {
+    let path = runtime_script(root, "qemu.py")?;
+    let mut command = Command::new("python3");
+    command.arg(path).args(arguments);
+    run_qemu_command(command, settings)
+}
+
+pub fn build_managed_guest(
+    root: &Path,
+    payload: &Path,
+    output: &Path,
+    browser: Option<&str>,
+    cache: Option<&Path>,
+) -> Result<()> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        bail!("managed Linux guests require macOS on Apple Silicon");
+    }
+    let script = runtime_script(root, "managed_guest.py")?;
     let mut command = Command::new("python3");
     command
-        .arg(String::from_utf8(path.stdout)?.trim())
-        .args(arguments);
-    run_qemu_command(command, settings)
+        .arg(script)
+        .arg("--payload")
+        .arg(payload)
+        .arg("--output")
+        .arg(output);
+    if let Some(browser) = browser {
+        command.arg("--browser").arg(browser);
+    }
+    if let Some(cache) = cache {
+        command.arg("--cache").arg(cache);
+    }
+    let status = command.status()?;
+    if !status.success() {
+        bail!("managed guest build failed (exit status {status})");
+    }
+    Ok(())
 }
 
 pub fn manage_cache(operation: &str, name: &str, settings: &Value) -> Result<Value> {

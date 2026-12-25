@@ -1,7 +1,9 @@
 mod backend;
 mod diagnostic;
 mod environment;
-use environment::{manage_cache, project_cache, project_config, qemu_config, qemu_settings};
+use environment::{
+    build_managed_guest, manage_cache, project_cache, project_config, qemu_config, qemu_settings,
+};
 mod language;
 mod semantics;
 
@@ -475,6 +477,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             }
             "--base-url" | "--redact-file" if execution => {}
             "--root" => {}
+            "--payload" | "--output" | "--browser" | "--cache" if command == "guest" => {}
             "--runtime" if command == "init" => {}
             "--used-by" if command == "vocabulary" => {}
             "--affected" if matches!(command, "run" | "check" | "compile" | "explain") => {}
@@ -523,7 +526,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     });
     if command == "help" || command == "--help" {
         println!(
-            "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|doctor> [path or query] [--root DIR] [--json]"
+            "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor> [path or query] [--root DIR] [--json]"
         );
         println!(
             "Execution options: --base-url URL, --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH"
@@ -662,6 +665,50 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     if command == "init" {
         init(&root, option("--runtime"))?;
         return Ok(0);
+    }
+    if command == "guest" {
+        if positional != Some("build") || cache_name.is_some() {
+            bail!(
+                "pinball guest build --payload PATH [--output DIR] [--browser PATH] [--cache DIR]"
+            );
+        }
+        let payload = option("--payload")
+            .context("pinball guest build requires --payload PATH")
+            .and_then(|path| {
+                fs::canonicalize(path).with_context(|| format!("could not open --payload {path}"))
+            })?;
+        if !payload.is_file() {
+            bail!("--payload must point to a tar archive file");
+        }
+        let output = if let Some(path) = option("--output") {
+            root.join(path)
+        } else {
+            let config = project_config(&root)?;
+            let managed_image = config
+                .get("environment")
+                .and_then(|value| value.get("qemu"))
+                .and_then(|value| value.get("managed_image"))
+                .and_then(toml::Value::as_str)
+                .filter(|path| !path.is_empty())
+                .context(
+                    "pinball guest build requires --output or environment.qemu.managed_image in pinball.toml",
+                )?;
+            root.join(managed_image)
+        };
+        let cache = option("--cache").map(|path| root.join(path));
+        return match build_managed_guest(
+            &root,
+            &payload,
+            &output,
+            option("--browser"),
+            cache.as_deref(),
+        ) {
+            Ok(()) => Ok(0),
+            Err(error) => {
+                eprintln!("{error:#}");
+                Ok(3)
+            }
+        };
     }
     if command == "fmt" {
         let mut paths = semantics::files(&root.join(positional.unwrap_or("tests")), "pinball")?;

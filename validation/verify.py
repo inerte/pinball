@@ -170,10 +170,34 @@ steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-
 
     subprocess.check_output(["pnpm", "pack", "--pack-destination", str(scratch)], cwd=ROOT / "runtime", text=True)
     archive = next(scratch.glob("*.tgz"))
+    import tarfile
+    with tarfile.open(archive, "r:gz") as bundle:
+        members = {member.name: member for member in bundle.getmembers()}
+    for required in ("package/managed_guest.py", "package/managed/init", "package/managed/cdp-relay.py"):
+        assert required in members, f"missing {required} in packaged runtime"
+    assert members["package/managed/init"].mode & 0o111, "managed/init must be executable"
     host = scratch / "host"
     host.mkdir()
     run(host, "init", "--runtime", str(archive))
     subprocess.run(["pnpm", "install"], cwd=host, check=True, capture_output=True)
+    assert "pinball guest build" in run(host, "guest", code=2)
+    assert "--payload" in run(host, "guest", "build", code=2)
+    dummy_payload = scratch / "app.tar"
+    dummy_payload.write_bytes(b"")
+    assert "managed_image" in run(host, "guest", "build", "--payload", str(dummy_payload), code=2)
+    resolved_guest = subprocess.check_output(
+        ["node", "--input-type=module", "-e",
+         "import {fileURLToPath} from 'node:url'; console.log(fileURLToPath(new URL('./managed_guest.py', import.meta.resolve('pinball-runtime'))))"],
+        cwd=host, text=True,
+    ).strip()
+    assert Path(resolved_guest).is_file(), resolved_guest
+    cache_dir = subprocess.check_output(
+        ["python3", "-c",
+         "import importlib.util, sys; s = importlib.util.spec_from_file_location('mg', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.default_cache())",
+         resolved_guest],
+        text=True,
+    ).strip()
+    assert cache_dir.endswith("Library/Caches/pinball/managed-linux"), cache_dir
     (host / "semantics/new.toml").write_text("""
 [[operation]]
 id = "report-not-written"

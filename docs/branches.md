@@ -50,15 +50,18 @@ its root:
   migrate and seed local data before listening on the configured port.
   Pinball runs it in `/app` each time it boots the prepared disk from scratch.
 
-From a Pinball checkout, prepare the disk:
+Prepare the disk using the installed `pinball-runtime`:
 
 ```sh
-python3 runtime/managed_guest.py --payload /path/to/app.tar --output /path/to/project/.pinball/guest
+pinball guest build --payload /path/to/app.tar --root /path/to/project
 ```
 
+`--output` defaults to `environment.qemu.managed_image` from `pinball.toml`.
 Set `--browser` if the recipe installs Chromium outside `/usr/bin/chromium`.
-Pinball owns the kernel, boot files, networking, browser profile, and CDP
-relay. It records the installed browser version in the prepared manifest
+Shared Alpine boot files and the pinned Debian root filesystem are cached in
+`~/Library/Caches/pinball/managed-linux`; pass `--cache` to override that
+directory. Pinball owns the kernel, boot files, networking, browser profile,
+and CDP relay. It records the installed browser version in the prepared manifest
 and reuses the disk when its build inputs match. Test boots run offline.
 
 ```toml

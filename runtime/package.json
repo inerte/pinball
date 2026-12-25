@@ -21,6 +21,8 @@
     "index.ts",
     "LICENSE",
     "qemu.py",
-    "guest-adapter.py"
+    "guest-adapter.py",
+    "managed_guest.py",
+    "managed"
   ]
 }

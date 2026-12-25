@@ -13,8 +13,11 @@ import tempfile
 from urllib.request import Request, urlopen
 
 RUNTIME = Path(__file__).resolve().parent
-PINBALL = RUNTIME.parent
 MANAGED = RUNTIME / "managed"
+
+
+def default_cache():
+    return Path.home() / "Library" / "Caches" / "pinball" / "managed-linux"
 # Debian trixie-slim ARM64, pinned to the single layer of the official image.
 DEBIAN_LAYER = "9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed"
 ALPINE_RELEASE = "3.23.8"
@@ -82,9 +85,8 @@ def write_initrd(base, destination, staging, paths):
     destination.write_bytes(base.read_bytes() + gzip.compress(archive, mtime=0))
 
 
-def prepare_locked(payload, browser, output):
-    cache = PINBALL / ".pinball" / "managed-linux"
-    cache.mkdir(parents=True, exist_ok=True)
+def prepare_locked(payload, browser, output, cache):
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     kernel, initrd = boot_files(cache)
     inputs = {
         "debian_layer": DEBIAN_LAYER,
@@ -147,11 +149,12 @@ def prepare_locked(payload, browser, output):
         print(json.dumps(metadata))
 
 
-def prepare(payload, browser, output):
+def prepare(payload, browser, output, cache=None):
+    cache = default_cache() if cache is None else cache
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare_locked(payload, browser, output)
+        prepare_locked(payload, browser, output, cache)
 
 
 def main():
@@ -159,8 +162,10 @@ def main():
     parser.add_argument("--payload", type=Path, required=True, help="tar archive with provision and start scripts")
     parser.add_argument("--browser", default="/usr/bin/chromium", help="browser executable installed by provision")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, default=None, help="download cache directory for boot and base Linux files")
     args = parser.parse_args()
-    prepare(args.payload.resolve(strict=True), args.browser, args.output.resolve())
+    cache = args.cache.resolve() if args.cache is not None else None
+    prepare(args.payload.resolve(strict=True), args.browser, args.output.resolve(), cache)
 
 
 if __name__ == "__main__":
