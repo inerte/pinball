@@ -165,6 +165,7 @@ def prepare_locked(payload, browser, output, cache):
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         stage = Path(directory)
         shutil.copy2(MANAGED / "init", stage / "pinball-init")
+        os.chmod(stage / "pinball-init", 0o755)
         shutil.copy2(MANAGED / "cdp-relay.py", stage / "cdp-relay.py")
         shutil.copyfile(debian_archive(cache, profile["debian_layer"]), stage / "linux-root.tar.gz")
         shutil.copyfile(payload, stage / "app.tar")
@@ -191,7 +192,8 @@ def prepare_locked(payload, browser, output, cache):
         serial = boot_log.read_text(errors="replace")
         version = re.search(r"(?m)^Chromium (\d+\.\d+\.\d+\.\d+)", serial)
         if not version or "PINBALL managed guest provisioned" not in serial:
-            raise RuntimeError(f"Guest provisioning failed. See {boot_log}")
+            tail = "\n".join(serial.splitlines()[-40:])
+            raise RuntimeError(f"Guest provisioning failed. See {boot_log}\n{tail}")
         write_initrd(initrd, prepared / "initrd", stage, ["pinball-init"])
         shutil.copyfile(kernel, prepared / "vmlinuz")
         metadata = {
