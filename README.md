@@ -135,11 +135,3 @@ python3 validation/verify.py
 The suite checks both examples, intentional failures, and installation into a
 fresh repository. See [architecture and limitations](docs/architecture.md)
 for the trust boundaries around fixtures, observations, and artifacts.
-
-## Migrate an existing Behavior project
-
-Rename `behavior.toml` to `pinball.toml` and scenario files from
-`.behavior` to `.pinball`. Install the Pinball CLI and replace the
-`behavior-runtime` dependency with the packaged `pinball-runtime`.
-Update scripts to invoke `pinball` and pass execution options as CLI flags. Add `.pinball/` to your Git ignore rules. Pinball builds
-a fresh cache on its first run.
