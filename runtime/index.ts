@@ -472,10 +472,18 @@ export async function physicalBranches(
     }
     return undefined;
   };
-  const appendMockMiss = (error: unknown, flushed: Data | undefined): unknown => {
+  const appendMockDiagnostics = (error: unknown, flushed: Data | undefined): unknown => {
+    const details: string[] = [];
+    const transportErrors = flushed?.transport_errors as string[] | undefined;
+    if (transportErrors?.length) {
+      details.push(...transportErrors.map(msg => 'PINBALL_MOCK_ERROR: ' + msg));
+    }
     const misses = flushed?.misses as Data[] | undefined;
-    if (!misses?.length) return error;
-    const detail = misses.map(m => m.message).join('\n');
+    if (misses?.length) {
+      details.push(...misses.map(m => m.message));
+    }
+    if (!details.length) return error;
+    const detail = details.join('\n');
     if (error instanceof Error) {
       return new Error(error.message + '\n' + detail);
     }
@@ -548,7 +556,7 @@ export async function physicalBranches(
             flushed = await flushMockScope(active).catch(() => undefined);
           }
           if (runError !== undefined) {
-            throw appendMockMiss(runError, flushed);
+            throw appendMockDiagnostics(runError, flushed);
           }
           if ((flushed?.transport_errors as string[] | undefined)?.length) {
             throw new Error('Mock upstream error: ' + (flushed!.transport_errors as string[]).join('; '));
@@ -599,7 +607,7 @@ export async function physicalBranches(
       flushed = await flushMockScope(active).catch(() => undefined);
     }
     if (leafError !== undefined) {
-      throw appendMockMiss(leafError, flushed);
+      throw appendMockDiagnostics(leafError, flushed);
     }
     if ((flushed?.transport_errors as string[] | undefined)?.length) {
       throw new Error('Mock upstream error: ' + (flushed!.transport_errors as string[]).join('; '));

@@ -416,6 +416,17 @@ expect
     assert sum(s.startswith("Restore cached branch") for s in steps) == 2, steps
     print(f"managed mock offline replay + parallel stub: {elapsed:.2f}s (restored=2, tests=2)", flush=True)
 
+    # Recording with a missing required host env var must surface PINBALL_MOCK_ERROR and leave the cassette intact.
+    cassette = project / "mocks/cassettes/tests/mock/recorded-greeting.json"
+    before_cassette = cassette.read_text("utf-8")
+    _, missing_env_out = run_cli(
+        project, "run", "tests/mock.pinball", "--test", "Recorded greeting", "--record", "--json",
+        code=1, env={"PINBALL_TEST_SECRET": ""},
+    )
+    assert "PINBALL_MOCK_ERROR:" in missing_env_out and "PINBALL_TEST_SECRET" in missing_env_out, missing_env_out
+    assert cassette.read_text("utf-8") == before_cassette
+    print("managed mock missing-env transport diagnostic passed", flush=True)
+
 
 def main():
     scratch_root = ROOT / ".pinball"
