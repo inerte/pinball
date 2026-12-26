@@ -38,5 +38,9 @@ Keep scenarios independent and eligible to run concurrently. Treat shared
 database writes and cross-test browser state as environment isolation issues.
 Preserve assertion strength while diagnosing the underlying failure. Use the
 branching guide to configure guest dependencies, readiness checks, and
-fingerprint inputs. Check `pinball doctor` and `pinball cache inspect` before
-invalidating a branch. `pinball explain` shows the branch and test operations.
+fingerprint inputs. Every browser scenario must resolve to a `device` matrix
+value; configure shared `device` (and optional `browser` / `appearance`)
+defaults under `[matrix]` in `pinball.toml` (or on a root branch) and override
+or narrow them on descendant tests where needed. Check `pinball doctor` and
+`pinball cache inspect` before invalidating a branch. `pinball explain` shows
+the branch and test operations.

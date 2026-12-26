@@ -14,8 +14,13 @@ expect The saved memory is "Original memory"
 
 A test always executes in a disposable environment. Its changes never
 become prerequisites. A branch without a matrix inherits the requested
-configuration. Explicit descendant matrices can narrow their ancestors'
-browser and appearance choices.
+configuration. Every browser scenario must resolve to at least one `device`
+(commonly set once via `[matrix]` in `pinball.toml` or on a root browser
+branch). Explicit branch and test matrices override `pinball.toml` defaults
+and can narrow their ancestors' browser, appearance, and device choices. Under
+the QEMU provider, each device configuration receives its own isolated snapshot
+key (and device metrics are re-applied via CDP on every reconnect without
+reloading the page), so factor multiple devices into `max_cache_gib`.
 
 ```sh
 target/debug/pinball branch graph --root examples/branching

@@ -2,3 +2,6 @@ fixture = "./app.mjs"
 
 [environment]
 provider = "replay"
+
+[matrix]
+device = ["Desktop Chrome"]

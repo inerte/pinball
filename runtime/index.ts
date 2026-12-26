@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
-import { test as base, expect, chromium, type Browser, type Page } from '@playwright/test';
+import { test as base, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { relative, resolve, isAbsolute, join } from 'node:path';
@@ -275,6 +275,14 @@ type BranchStep = {
   run: (ctx: Context) => Promise<void>;
 };
 
+export function deviceUse(name: string, browser?: string | null): Data {
+  const descriptor = devices[name];
+  if (!descriptor) throw new Error('Unknown Playwright device: ' + name);
+  const { defaultBrowserType: _ignored, ...rest } = descriptor;
+  if (browser === 'firefox') delete (rest as Data).isMobile;
+  return rest;
+}
+
 export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Context) => Promise<void>) {
   const config = JSON.parse(process.env.PINBALL_QEMU_CONFIG!);
   const project = test.info().project;
@@ -286,6 +294,13 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
   const lines = createInterface({ input: worker.stdout })[Symbol.asyncIterator]();
   worker.stdin.write(JSON.stringify(config) + '\n');
   let hostBrowser: Browser | undefined;
+  let cdpSession: CDPSession | undefined;
+  const closeBrowser = async () => {
+    await cdpSession?.detach().catch(() => {});
+    cdpSession = undefined;
+    await hostBrowser?.close();
+    hostBrowser = undefined;
+  };
   const request = async (command: string, data: Data = {}) => {
     worker.stdin.write(JSON.stringify({ command, ...data }) + '\n');
     const line = await lines.next();
@@ -310,8 +325,7 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
   };
 
   const reconnect = async (key: string | null): Promise<Context> => {
-    await hostBrowser?.close();
-    hostBrowser = undefined;
+    await closeBrowser();
     let endpoint;
     try {
       endpoint = await request('boot', { key });
@@ -337,7 +351,27 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
           throw new Error('The QEMU provider requires one Chromium context with one page');
         }
         const page = pages[0];
-        if (!key) await page.emulateMedia({ colorScheme: project.use.colorScheme ?? 'light' });
+        const use = project.use as Data;
+        await page.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
+        if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
+          cdpSession = await page.context().newCDPSession(page);
+          if (use.viewport) {
+            await cdpSession.send('Emulation.setDeviceMetricsOverride', {
+              width: use.viewport.width,
+              height: use.viewport.height,
+              deviceScaleFactor: use.deviceScaleFactor ?? 1,
+              mobile: Boolean(use.isMobile),
+              screenWidth: use.screen?.width ?? use.viewport.width,
+              screenHeight: use.screen?.height ?? use.viewport.height,
+            });
+          }
+          if (use.hasTouch) {
+            await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+          }
+          if (use.userAgent) {
+            await cdpSession.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent });
+          }
+        }
         if (config.ready_path) {
           stage = 'Guest application readiness failed';
           const ready = await fetch(endpoint.http + config.ready_path, { signal: AbortSignal.timeout(1000) });
@@ -358,8 +392,7 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
         return { workDir: '', page, baseURL: 'http://127.0.0.1:' + config.app_port, httpURL: endpoint.http, guestAdapter: endpoint.adapter };
       } catch (cause) {
         error = cause;
-        await hostBrowser?.close();
-        hostBrowser = undefined;
+        await closeBrowser();
         await new Promise(resolve => setTimeout(resolve, 150));
       }
     }
@@ -372,6 +405,17 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
 
   let parent: string | null = null;
   // Paths and runner policy only affect where and how a compatible guest runs.
+  const use = project.use as Data;
+  const deviceIdentity = use.viewport || use.userAgent || use.hasTouch || use.isMobile
+    ? {
+        viewport: use.viewport,
+        screen: use.screen,
+        deviceScaleFactor: use.deviceScaleFactor,
+        isMobile: use.isMobile,
+        hasTouch: use.hasTouch,
+        userAgent: use.userAgent,
+      }
+    : undefined;
   const identity = {
     compatibility: config.identity,
     boot: config.kernel_args,
@@ -382,6 +426,7 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
     cdp_port: config.cdp_port,
     guest_adapter_port: config.guest_adapter_port,
     quiesce_path: config.quiesce_path,
+    ...(deviceIdentity ? { device: deviceIdentity } : {}),
   };
   const entries = branches.map(branch => {
     const key: string = createHash('sha256').update(JSON.stringify({
@@ -449,8 +494,7 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
               if (!response.ok()) throw new Error('Guest rejected snapshot preparation');
             } finally { await response.dispose(); }
           }
-          await hostBrowser?.close();
-          hostBrowser = undefined;
+          await closeBrowser();
           await request('save', { key: entries[i].key });
         });
       } catch (error) {
@@ -464,7 +508,7 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
     await request('unlock');
     await leaf(ctx ?? await reconnect(null));
   } finally {
-    try { await hostBrowser?.close(); }
+    try { await closeBrowser(); }
     finally {
       worker.stdin.end();
       await exited;

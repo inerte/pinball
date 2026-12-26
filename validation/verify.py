@@ -52,7 +52,10 @@ backend = results(run(tasks, "run", "--json", env={"PLAYWRIGHT_BROWSERS_PATH": "
 assert sum(event.get("status") == "passed" and event["type"] == "test" for event in backend) == 2
 bank = results(run(banking, "run", "--json"))
 assert {item["environment"] for item in bank if item.get("title") == "Transfer $25"} == {
-    "chromium-light", "chromium-dark", "firefox-light", "firefox-dark"
+    "chromium-light-desktop-chrome",
+    "chromium-dark-desktop-chrome",
+    "firefox-light-desktop-chrome",
+    "firefox-dark-desktop-chrome",
 }
 assert len([event for event in bank if event["type"] == "test"]) == 5
 defect = run(banking, "run", "--unsafe-artifacts", code=1, env={"BANKING_DEFECT": "1"})
@@ -101,7 +104,7 @@ steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-
     app_file = branched / "app.mjs"
     app_file.write_text(app_file.read_text().replace(
         "return send(200, '<h1>' + (account.onboarded ? 'Memory' : 'Onboarding') + '</h1>'",
-        "return send(200, '<title>Memory</title><h1>' + (account.onboarded ? 'Memory' : 'Onboarding') + '</h1>'",
+        "return send(200, '<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Memory</title><h1>' + (account.onboarded ? 'Memory' : 'Onboarding') + '</h1>'",
     ))
     (branched / "semantics" / "browser-reads.toml").write_text("""
 [[operation]]
@@ -142,6 +145,93 @@ expect
 """)
     reads_result = results(run(branched, "run", "tests/browser-reads.pinball", "--json"))
     assert any(event.get("type") == "test" and event.get("status") == "passed" for event in reads_result), reads_result
+
+    # Ensure src/devices.rs stays in sync with @playwright/test built-in devices.
+    import re
+    rust_devices = set(re.findall(r'^    (".*"),$', (ROOT / "src/devices.rs").read_text(), re.MULTILINE))
+    rust_devices = {json.loads(item) for item in rust_devices}
+    pw_devices = set(json.loads(subprocess.check_output(
+        ["node", "--input-type=module", "-e", "import { devices } from '@playwright/test'; console.log(JSON.stringify(Object.keys(devices)));"],
+        cwd=ROOT, text=True,
+    )))
+    assert rust_devices == pw_devices, (len(rust_devices), len(pw_devices), rust_devices ^ pw_devices)
+
+    pinball_toml = branched / "pinball.toml"
+    original_toml = pinball_toml.read_text()
+    pinball_toml.write_text('[environment]\nprovider = "replay"\n')
+    missing_device = scratch / "missing-device.pinball"
+    missing_device.write_text('test "Missing device"\ndo Navigate to the unavailable page\n')
+    assert "browser scenario requires a device matrix" in run(branched, "check", str(missing_device), code=2)
+    pinball_toml.write_text('[environment]\nprovider = "replay"\n[matrix]\ndevice = ["iPhone 999"]\n')
+    assert "unknown Playwright device" in run(branched, "check", str(missing_device), code=2)
+    pinball_toml.write_text(original_toml)
+    bad_device = scratch / "bad-device.pinball"
+    bad_device.write_text('test "Unknown device"\nmatrix\n  device\n    "iPhone 999"\nexpect The memory input has Original memory\n')
+    assert "unknown Playwright device" in run(branched, "check", str(bad_device), code=2)
+    unquoted_device = scratch / "unquoted-device.pinball"
+    unquoted_device.write_text('test "Unquoted device"\nmatrix\n  device\n    iPhone 15\nexpect The memory input has Original memory\n')
+    assert "quoted Playwright device" in run(branched, "check", str(unquoted_device), code=2)
+    backend_device = scratch / "backend-device.pinball"
+    backend_device.write_text('test "Backend device"\nmatrix\n  device\n    "iPhone 15"\nexpect The task export exists\n')
+    assert "device matrix requires browser operations" in run(tasks, "check", str(backend_device), code=2)
+    branches.write_text(original.replace(
+        'branch "Onboarding pending"\nfrom "Synthetic account exists"',
+        'branch "Onboarding pending"\nfrom "Synthetic account exists"\nmatrix\n  device\n    "Desktop Chrome"', 1
+    ).replace(
+        'branch "Memory created"\nfrom "Onboarding pending"',
+        'branch "Memory created"\nfrom "Onboarding pending"\nmatrix\n  device\n    "iPhone 15"', 1
+    ))
+    assert "incompatible device matrix" in run(branched, "check", code=2)
+    branches.write_text(original)
+
+    app_file.write_text(app_file.read_text().replace(
+        '<p data-testid="memory">',
+        '<p data-testid="viewport-width"></p><script>document.querySelector(\\\'[data-testid="viewport-width"]\\\').textContent = String(window.innerWidth);</script><p data-testid="memory">',
+    ))
+    (branched / "semantics" / "devices.toml").write_text("""
+[[operation]]
+id = "viewport-width"
+kind = "observation"
+phrase = "The viewport width is {width}"
+params = { width = "string" }
+read = { op = "browser.text", locator = { testid = "viewport-width" } }
+compare = { equals = "{width}", timeout = 5000 }
+""")
+    (branched / "tests" / "devices.pinball").write_text("""test "Responsive matrix"
+from "Memory created"
+matrix
+  browser
+    Chromium
+    Firefox
+  device
+    "Desktop Chrome"
+    "iPhone 15"
+expect The page title is Memory
+
+test "Desktop width"
+from "Memory created"
+matrix
+  device
+    "Desktop Chrome"
+expect The viewport width is 1280
+
+test "Mobile width"
+from "Memory created"
+matrix
+  device
+    "iPhone 15"
+expect The viewport width is 393
+""")
+    device_events = results(run(branched, "run", "tests/devices.pinball", "--json"))
+    device_tests = [event for event in device_events if event.get("type") == "test"]
+    assert all(event["status"] == "passed" for event in device_tests), device_tests
+    assert {event["environment"] for event in device_tests if event["title"] == "Responsive matrix"} == {
+        "chromium-light-desktop-chrome",
+        "chromium-light-iphone-15",
+        "firefox-light-desktop-chrome",
+        "firefox-light-iphone-15",
+    }, device_tests
+    assert len(device_tests) == 6, device_tests
 
     # Cache management must work without dispatching commands to the installed runtime.
     older = scratch / "older-provider"

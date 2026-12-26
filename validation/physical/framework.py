@@ -80,6 +80,9 @@ compare = { equals = 0 }
 [environment]
 provider = "qemu"
 
+[matrix]
+device = ["Desktop Chrome"]
+
 [environment.qemu]
 kernel = {json.dumps(str(WORK / "boot/vmlinuz-virt"))}
 initrd = {json.dumps(str(WORK / "browser-initramfs"))}

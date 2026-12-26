@@ -24,11 +24,24 @@ Actions exercise the application interface. States run every named check.
 Each `expect` phrase binds one observation. Use `state` to invoke a state definition. An observation failure prevents
 later steps and reports each failed check in the block.
 
-A matrix goes before the first executable step. The initial dimensions are
-`browser` with `Chromium` and `Firefox`, and `appearance` with `light` and
-`dark`. Each row of the Cartesian product runs once. Browser operations
-without a matrix run in Chromium and light appearance. Browserless tests
-omit the browser dimension.
+A matrix goes before the first executable step. The supported dimensions are
+`browser` (`Chromium` and `Firefox`), `appearance` (`light` and `dark`), and
+`device` (quoted Playwright device names such as `"Desktop Chrome"`,
+`"iPhone 15"`, or `"Pixel 7"`). Each row of the Cartesian product runs once.
+Every browser scenario must resolve to at least one `device`—from the scenario,
+an ancestor branch, or a `[matrix]` section in `pinball.toml`:
+
+```toml
+[matrix]
+device = ["Desktop Chrome", "iPhone 15"]
+```
+
+A scenario or branch `matrix` overrides the corresponding dimension from
+`pinball.toml` (and descendant branches/tests can narrow an ancestor's matrix).
+When omitted, `browser` defaults to `Chromium` and `appearance` defaults to
+`light`. Browserless tests omit the `browser` and `device` dimensions. On
+Firefox, Playwright's `isMobile` flag is omitted automatically while viewport,
+scale, touch, and user-agent settings still apply.
 
 ## Define what a phrase means
 

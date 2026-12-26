@@ -1,8 +1,10 @@
 mod backend;
+mod devices;
 mod diagnostic;
 mod environment;
 use environment::{
-    build_managed_guest, manage_cache, project_cache, project_config, qemu_config, qemu_settings,
+    build_managed_guest, manage_cache, project_cache, project_config, project_matrix, qemu_config,
+    qemu_settings,
 };
 mod language;
 mod semantics;
@@ -303,6 +305,8 @@ fn compile(
             );
         }
     }
+    let config = project_config(root)?;
+    let default_matrix = project_matrix(&config)?;
     let parsing = start.elapsed();
     let resolution = Instant::now();
     let mut tests = vec![];
@@ -332,6 +336,10 @@ fn compile(
             Value::Null
         }];
         let mut appearances = vec!["light".to_string()];
+        let mut devices: Vec<Option<String>> = vec![None];
+        let mut has_browser = false;
+        let mut has_appearance = false;
+        let mut has_device = false;
         for (dimension, values) in matrix {
             if dimension == "browser" {
                 if !uses_browser {
@@ -340,17 +348,59 @@ fn compile(
                         scenario.source
                     );
                 }
+                has_browser = true;
                 browsers = values.iter().map(|v| json!(v.to_lowercase())).collect();
+            } else if dimension == "device" {
+                if !uses_browser {
+                    bail!(
+                        "{}: device matrix requires browser operations",
+                        scenario.source
+                    );
+                }
+                has_device = true;
+                devices = values.iter().map(|v| Some(v.clone())).collect();
             } else {
+                has_appearance = true;
                 appearances = values.to_vec();
             }
+        }
+        if uses_browser
+            && !has_browser
+            && let Some(values) = default_matrix.get("browser")
+        {
+            browsers = values.iter().map(|v| json!(v.to_lowercase())).collect();
+        }
+        if !has_appearance && let Some(values) = default_matrix.get("appearance") {
+            appearances = values.to_vec();
+        }
+        if uses_browser
+            && !has_device
+            && let Some(values) = default_matrix.get("device")
+        {
+            has_device = true;
+            devices = values.iter().map(|v| Some(v.clone())).collect();
+        }
+        if uses_browser && !has_device {
+            bail!(
+                "{}: browser scenario requires a device matrix (in the scenario, an ancestor branch, or [matrix] in pinball.toml)",
+                scenario.source
+            );
         }
         let environments: Vec<_> = browsers
             .into_iter()
             .flat_map(|b| {
-                appearances
-                    .iter()
-                    .map(move |a| json!({"browser":b,"appearance":a}))
+                let appearances = &appearances;
+                let devices = &devices;
+                appearances.iter().flat_map(move |a| {
+                    let b = b.clone();
+                    devices.iter().map(move |d| {
+                        let mut env = json!({"browser": b, "appearance": a});
+                        if let Some(device) = d {
+                            env["device"] = json!(device);
+                        }
+                        env
+                    })
+                })
             })
             .collect();
         tests.push(json!({"name":scenario.name,"source":scenario.source,"groups":groups,"browser":uses_browser,"environments":environments,"parent":scenario.parent.as_ref().map(|p| &p.0),"ancestors":ancestors.iter().map(|a| &a.name).collect::<Vec<_>>()}));
@@ -370,7 +420,6 @@ fn compile(
         }
         Ok(json!({"version":1,"tests":tests}))
     } else {
-        let config = project_config(root)?;
         let provider = config
             .get("environment")
             .and_then(|v| v.get("provider"))
@@ -436,6 +485,7 @@ fn run_cache_key(root: &Path, paths: &[PathBuf], affected: Option<&str>) -> Resu
         include_str!("language.rs"),
         include_str!("semantics.rs"),
         include_str!("backend.rs"),
+        include_str!("devices.rs"),
         include_str!("diagnostic.rs"),
         include_str!("environment.rs"),
         include_str!("../Cargo.lock"),

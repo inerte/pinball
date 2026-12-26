@@ -36,6 +36,7 @@ def main():
         )
         (project / "pinball.toml").write_text(
             '[environment]\nprovider = "qemu"\n'
+            '[matrix]\ndevice = ["Desktop Chrome"]\n'
             '[environment.qemu]\nmanaged_image = "guest"\nready_path = "/health"\n'
             'fingerprint_inputs = ["payload"]\n'
         )

@@ -15,6 +15,51 @@ pub fn project_config(root: &Path) -> Result<toml::Table> {
     }
 }
 
+pub fn project_matrix(
+    config: &toml::Table,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut matrix = std::collections::BTreeMap::new();
+    let Some(raw) = config.get("matrix") else {
+        return Ok(matrix);
+    };
+    let table = raw
+        .as_table()
+        .context("pinball.toml: [matrix] must be a table")?;
+    for (key, value) in table {
+        if !matches!(key.as_str(), "browser" | "appearance" | "device") {
+            bail!("pinball.toml: unknown [matrix] dimension {key:?}");
+        }
+        let items = value
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .with_context(|| format!("pinball.toml: [matrix].{key} must be a non-empty array"))?;
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            let text = item
+                .as_str()
+                .with_context(|| format!("pinball.toml: [matrix].{key} entries must be strings"))?;
+            match key.as_str() {
+                "browser" if !matches!(text, "Chromium" | "Firefox") => {
+                    bail!("pinball.toml: invalid [matrix].browser value {text:?}");
+                }
+                "appearance" if !matches!(text, "light" | "dark") => {
+                    bail!("pinball.toml: invalid [matrix].appearance value {text:?}");
+                }
+                "device" if !crate::devices::is_known_device(text) => {
+                    bail!("pinball.toml: unknown Playwright device {text:?}");
+                }
+                _ => {}
+            }
+            if values.iter().any(|existing: &String| existing == text) {
+                bail!("pinball.toml: duplicate [matrix].{key} value {text:?}");
+            }
+            values.push(text.to_owned());
+        }
+        matrix.insert(key.clone(), values);
+    }
+    Ok(matrix)
+}
+
 pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
     let mut settings = serde_json::to_value(config)?;
     let options = settings
@@ -303,4 +348,31 @@ fn project_cache_uses_stable_namespace_hash() {
     assert_eq!(first, Path::new("/tmp/cache/52ac78945c99135d"));
     let second = project_cache(Path::new("/tmp/pinball-other"), Some("/tmp/cache"));
     assert_ne!(first, second);
+}
+
+#[test]
+fn parses_and_validates_project_matrix() {
+    let valid: toml::Table = r#"
+[matrix]
+browser = ["Chromium", "Firefox"]
+appearance = ["light"]
+device = ["Desktop Chrome", "iPhone 15"]
+"#
+    .parse()
+    .unwrap();
+    let parsed = project_matrix(&valid).unwrap();
+    assert_eq!(parsed["device"], vec!["Desktop Chrome", "iPhone 15"]);
+    assert!(project_matrix(&toml::Table::new()).unwrap().is_empty());
+
+    for invalid in [
+        "[matrix]\nplatform = [\"ios\"]\n",
+        "[matrix]\ndevice = []\n",
+        "[matrix]\ndevice = [\"iPhone 15\", \"iPhone 15\"]\n",
+        "[matrix]\ndevice = [\"iPhone 999\"]\n",
+        "[matrix]\nbrowser = [\"Safari\"]\n",
+        "[matrix]\nappearance = [\"sepia\"]\n",
+    ] {
+        let table: toml::Table = invalid.parse().unwrap();
+        assert!(project_matrix(&table).is_err(), "{invalid}");
+    }
 }

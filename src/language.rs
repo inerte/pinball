@@ -153,7 +153,7 @@ pub fn parse(file: &str, input: &str) -> Result<Vec<Scenario>> {
         } else if section == "matrix" {
             let matrix = &mut tests.last_mut().unwrap().matrix;
             match indent {
-                2 if matches!(phrase, "browser" | "appearance")
+                2 if matches!(phrase, "browser" | "appearance" | "device")
                     && !matrix.iter().any(|x| x.0 == phrase) =>
                 {
                     matrix.push((phrase.into(), vec![]))
@@ -162,14 +162,35 @@ pub fn parse(file: &str, input: &str) -> Result<Vec<Scenario>> {
                     let Some((key, values)) = matrix.last_mut() else {
                         bail!("{source}: expected matrix dimension");
                     };
-                    let valid = match key.as_str() {
-                        "browser" => matches!(phrase, "Chromium" | "Firefox"),
-                        _ => matches!(phrase, "light" | "dark"),
+                    let value = match key.as_str() {
+                        "browser" => {
+                            if !matches!(phrase, "Chromium" | "Firefox") {
+                                bail!("{source}: invalid or duplicate matrix value");
+                            }
+                            phrase.to_string()
+                        }
+                        "device" => {
+                            let name: String = serde_json::from_str(phrase).map_err(|_| {
+                                anyhow::anyhow!(
+                                    "{source}: expected a quoted Playwright device name"
+                                )
+                            })?;
+                            if !crate::devices::is_known_device(&name) {
+                                bail!("{source}: unknown Playwright device {name:?}");
+                            }
+                            name
+                        }
+                        _ => {
+                            if !matches!(phrase, "light" | "dark") {
+                                bail!("{source}: invalid or duplicate matrix value");
+                            }
+                            phrase.to_string()
+                        }
                     };
-                    if !valid || values.iter().any(|v| v == phrase) {
+                    if values.iter().any(|v| v == &value) {
                         bail!("{source}: invalid or duplicate matrix value");
                     }
-                    values.push(phrase.into());
+                    values.push(value);
                 }
                 _ => bail!("{source}: invalid matrix dimension or indentation"),
             }
@@ -249,5 +270,26 @@ fn rejects_duplicate_and_misplaced_parent_declarations() {
         "branch \"Example\"\nfrom \"\"\nexpect Works",
     ] {
         assert!(parse("branches.pinball", text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn parses_and_validates_device_matrix() {
+    let input = "test \"Responsive\"\nmatrix\n  browser\n    Chromium\n    Firefox\n  appearance\n    light\n  device\n    \"Desktop Chrome\"\n    \"iPhone 15\"\nexpect Ready\n";
+    let parsed = parse("device.pinball", input).unwrap();
+    assert_eq!(parsed[0].matrix.len(), 3);
+    assert_eq!(
+        parsed[0].matrix[2],
+        (
+            "device".into(),
+            vec!["Desktop Chrome".into(), "iPhone 15".into()]
+        )
+    );
+    for invalid in [
+        "test \"Unquoted\"\nmatrix\n  device\n    iPhone 15\nexpect Ready\n",
+        "test \"Unknown\"\nmatrix\n  device\n    \"iPhone 999\"\nexpect Ready\n",
+        "test \"Duplicate\"\nmatrix\n  device\n    \"iPhone 15\"\n    \"iPhone 15\"\nexpect Ready\n",
+    ] {
+        assert!(parse("device.pinball", invalid).is_err(), "{invalid}");
     }
 }
