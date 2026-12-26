@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+apt-get -o Dpkg::Use-Pty=0 install -y --no-install-recommends chromium nodejs

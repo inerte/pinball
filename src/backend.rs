@@ -64,53 +64,26 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         let name = format!("case-{i}.spec.ts");
         let browser = test["browser"].as_bool().unwrap();
         let mut output = String::from(
-            "import { test, mutate, observe, verify, sequence } from 'pinball-runtime';\n",
+            "import { test, mutate, observe, verify, sequence, physicalBranches } from 'pinball-runtime';\n",
         );
         let mut mappings = vec![];
-        if test["parent"].is_string() && ir["provider"] == "qemu" {
-            output.push_str("import { physicalBranches } from 'pinball-runtime';\n");
+        output.push_str(&format!(
+            "test({}, async () => {{\n  await physicalBranches([\n",
+            js(&test["name"])
+        ));
+        for ancestor in test["ancestors"].as_array().into_iter().flatten() {
+            let branch = &ir["branches"][ancestor.as_str().unwrap()];
             output.push_str(&format!(
-                "test({}, async () => {{\n  await physicalBranches([\n",
-                js(&test["name"])
+                "    {{ name: {}, signature: {}, run: async (ctx) => {{\n",
+                js(ancestor),
+                js(&branch["signature"]),
             ));
-            for ancestor in test["ancestors"].as_array().into_iter().flatten() {
-                let branch = &ir["branches"][ancestor.as_str().unwrap()];
-                output.push_str(&format!(
-                    "    {{ name: {}, signature: {}, run: async (ctx) => {{\n",
-                    js(ancestor),
-                    js(&branch["signature"]),
-                ));
-                groups(&mut output, &branch["groups"], 6, &mut mappings);
-                output.push_str("    } },\n");
-            }
-            output.push_str("  ], async (ctx) => {\n");
-            groups(&mut output, &test["groups"], 4, &mut mappings);
-            output.push_str("  });\n");
-        } else {
-            if test["parent"].is_string() {
-                output.push_str("import { replayBranch } from 'pinball-runtime';\n");
-            }
-            let page = if browser { ", page" } else { "" };
-            output.push_str(&format!(
-                "test({}, async ({{ pinball{page} }}) => {{\n  const ctx = {{ ...pinball{} }};\n",
-                js(&test["name"]),
-                if browser { ", page" } else { "" }
-            ));
-            for ancestor in test["ancestors"].as_array().into_iter().flatten() {
-                output.push_str(&format!(
-                    "  await replayBranch(ctx, {}, async () => {{\n",
-                    js(ancestor)
-                ));
-                groups(
-                    &mut output,
-                    &ir["branches"][ancestor.as_str().unwrap()]["groups"],
-                    4,
-                    &mut mappings,
-                );
-                output.push_str("  });\n");
-            }
-            groups(&mut output, &test["groups"], 2, &mut mappings);
+            groups(&mut output, &branch["groups"], 6, &mut mappings);
+            output.push_str("    } },\n");
         }
+        output.push_str("  ], async (ctx) => {\n");
+        groups(&mut output, &test["groups"], 4, &mut mappings);
+        output.push_str(&format!("  }}, {{ browser: {browser} }});\n"));
         output.push_str("});\n");
         fs::write(dir.join(&name), output)?;
         source_maps.insert(name.clone(), mappings);

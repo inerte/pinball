@@ -145,12 +145,17 @@ def prepare_locked(payload, browser, output, cache):
             raise RuntimeError("/dev/kvm is unavailable or not readable/writable by the current user")
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     kernel, initrd = boot_files(cache, profile)
+    browser_value = "" if browser in (None, "", "none") else browser
     inputs = {
         "arch": profile["arch"],
         "debian_layer": profile["debian_layer"],
         "payload": sha256(payload),
-        "browser": browser,
-        **{path.name: sha256(path) for path in [kernel, initrd, Path(__file__), *MANAGED.iterdir()] if path.is_file()},
+        "browser": browser_value,
+        **{
+            path.name: sha256(path)
+            for path in [kernel, initrd, Path(__file__), RUNTIME / "guest-adapter.py", *MANAGED.iterdir()]
+            if path.is_file()
+        },
     }
     manifest = output / "guest.json"
     if manifest.exists() and all((output / name).is_file() for name in ("vmlinuz", "initrd", "root.qcow2")):
@@ -167,14 +172,15 @@ def prepare_locked(payload, browser, output, cache):
         shutil.copy2(MANAGED / "init", stage / "pinball-init")
         os.chmod(stage / "pinball-init", 0o755)
         shutil.copy2(MANAGED / "cdp-relay.py", stage / "cdp-relay.py")
+        shutil.copy2(RUNTIME / "guest-adapter.py", stage / "guest-adapter.py")
         shutil.copyfile(debian_archive(cache, profile["debian_layer"]), stage / "linux-root.tar.gz")
         shutil.copyfile(payload, stage / "app.tar")
-        (stage / "browser-command").write_text(browser + "\n")
+        (stage / "browser-command").write_text((browser_value + "\n") if browser_value else "")
         prepared = stage / "prepared"
         prepared.mkdir()
         provision_initrd = stage / "provision.initrd"
         write_initrd(initrd, provision_initrd, stage,
-                     ["pinball-init", "linux-root.tar.gz", "app.tar", "cdp-relay.py", "browser-command"])
+                     ["pinball-init", "linux-root.tar.gz", "app.tar", "cdp-relay.py", "guest-adapter.py", "browser-command"])
         disk = prepared / "root.qcow2"
         run("qemu-img", "create", "-f", "qcow2", disk, "4G")
         boot_log = output.with_suffix(".provision.log")
@@ -190,8 +196,14 @@ def prepare_locked(payload, browser, output, cache):
                 timeout=600, stdout=log, stderr=subprocess.STDOUT,
             )
         serial = boot_log.read_text(errors="replace")
-        version = re.search(r"(?m)^Chromium (\d+\.\d+\.\d+\.\d+)", serial)
-        if not version or "PINBALL managed guest provisioned" not in serial:
+        browser_version = None
+        if browser_value:
+            version = re.search(r"(?m)^Chromium (\d+\.\d+\.\d+\.\d+)", serial)
+            if not version or "PINBALL managed guest provisioned" not in serial:
+                tail = "\n".join(serial.splitlines()[-40:])
+                raise RuntimeError(f"Guest provisioning failed. See {boot_log}\n{tail}")
+            browser_version = version[1]
+        elif "PINBALL managed guest provisioned" not in serial:
             tail = "\n".join(serial.splitlines()[-40:])
             raise RuntimeError(f"Guest provisioning failed. See {boot_log}\n{tail}")
         write_initrd(initrd, prepared / "initrd", stage, ["pinball-init"])
@@ -200,7 +212,7 @@ def prepare_locked(payload, browser, output, cache):
             "schema": 1,
             "arch": profile["arch"],
             "kernel_args": f"console={console} rdinit=/pinball-init quiet",
-            "browser_version": version[1],
+            "browser_version": browser_version,
             "inputs": inputs,
         }
         (prepared / "guest.json").write_text(json.dumps(metadata, indent=2) + "\n")
@@ -227,7 +239,7 @@ def prepare(payload, browser, output, cache=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True, help="tar archive with provision and start scripts")
-    parser.add_argument("--browser", default="/usr/bin/chromium", help="browser executable installed by provision")
+    parser.add_argument("--browser", default="/usr/bin/chromium", help="browser executable installed by provision, or 'none' for browserless guests")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=None, help="download cache directory for boot and base Linux files")
     args = parser.parse_args()

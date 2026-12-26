@@ -2,13 +2,18 @@ import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export async function start({ workDir }) {
+export async function start({ workDir, host = '127.0.0.1', port = 0 }) {
   const tasks = new Map();
   const server = createServer(async (request,response) => {
     try {
       let status = 200;
       let body;
       const path = request.url;
+      if (path === '/health') {
+        response.writeHead(200, {'content-type':'text/plain'});
+        response.end('Ready');
+        return;
+      }
       if (request.method === 'POST' && path === '/tasks') {
         let payload = '';
         for await (const chunk of request) payload += chunk;
@@ -35,6 +40,6 @@ export async function start({ workDir }) {
       response.end();
     }
   });
-  await new Promise((resolve,reject) => server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  await new Promise((resolve,reject) => server.once('error',reject).listen(port,host,resolve));
   return {baseURL:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(resolve=>server.close(resolve))};
 }

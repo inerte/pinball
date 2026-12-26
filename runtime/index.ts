@@ -1,41 +1,21 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
-import { test as base, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
+import { test, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
-import { relative, resolve, isAbsolute, join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
-import { DatabaseSync, constants } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@playwright/test/reporter';
 
+export { test };
+
 type Data = Record<string, any>;
-type Context = { workDir: string; baseURL?: string; page?: Page; isolated?: boolean; httpURL?: string; guestAdapter?: string };
+type Context = { baseURL: string; page?: Page; httpURL: string; guestAdapter?: string };
 type Check = () => Promise<void>;
 
 const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
 const redactions = runOptions.redactFile
   ? readFileSync(runOptions.redactFile, 'utf8').split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length)
   : [];
-
-export const test = base.extend<{ pinball: Context }>({
-  pinball: async ({}, use) => {
-    const workDir = await realpath(await mkdtemp(join(tmpdir(), 'pinball-')));
-    let fixture: { isolated?: boolean; baseURL?: string; close?: () => Promise<void> } | undefined;
-    try {
-      const file = process.env.PINBALL_FIXTURE;
-      if (file) {
-        const module = await import(pathToFileURL(resolve(process.env.PINBALL_ROOT!, file)).href);
-        fixture = await module.start({ workDir });
-      }
-      await use({ workDir, baseURL: fixture?.baseURL ?? runOptions.baseURL, isolated: fixture?.isolated === true && !!fixture.baseURL });
-    } finally {
-      try { await fixture?.close?.(); } finally { await rm(workDir, { recursive: true, force: true }); }
-    }
-  },
-});
 
 function redact(value: string): string {
   for (const secret of redactions) value = value.replaceAll(secret, '[REDACTED]');
@@ -76,20 +56,6 @@ function get(value: any, pointer: string | undefined): any {
 
 function url(ctx: Context, path: string): string {
   return new URL(path, ctx.baseURL).href;
-}
-
-async function workPath(ctx: Context, path: string): Promise<string> {
-  const target = resolve(ctx.workDir, path);
-  const within = (candidate: string) => {
-    const rel = relative(ctx.workDir, candidate);
-    if (rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
-      throw new Error('Path must stay within the fixture directory');
-    }
-  };
-  within(target);
-  try { within(await realpath(target)); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  return target;
 }
 
 function locator(page: Page, spec: Data): any {
@@ -142,24 +108,9 @@ async function guestOperation(endpoint: string, operation: Data): Promise<unknow
   return (await response.json()).value;
 }
 
-async function sqlite(ctx: Context, p: Data, readOnly: boolean): Promise<unknown> {
-  if (ctx.guestAdapter) return guestOperation(ctx.guestAdapter, p);
-  const db = new DatabaseSync(await workPath(ctx, p.path ?? 'app.sqlite'), { readOnly });
-  try {
-    if (readOnly) {
-      const {SQLITE_DENY, SQLITE_OK, SQLITE_SELECT, SQLITE_READ, SQLITE_FUNCTION} = constants;
-      const functions = ['count','sum','min','max','avg','coalesce','lower','upper','length'];
-      db.setAuthorizer((op, _first, second) =>
-        op === SQLITE_READ || op === SQLITE_SELECT || (op === SQLITE_FUNCTION && functions.includes(second ?? '')) ? SQLITE_OK : SQLITE_DENY);
-    }
-    const stmt = db.prepare(p.sql);
-    if (stmt.sourceSQL.trim().replace(/;$/, '') !== p.sql.trim().replace(/;$/, '')) throw new Error('Expected one SQL statement');
-    if (!readOnly) return stmt.run(...(p.args ?? []));
-    const rows = stmt.all(...(p.args ?? []));
-    if (p.result === 'rows') return rows.map(row => ({ ...row }));
-    if (rows.length !== 1 || Object.keys(rows[0]).length !== 1) throw new Error('Expected one SQLite scalar');
-    return Object.values(rows[0])[0];
-  } finally { db.close(); }
+async function sqlite(ctx: Context, p: Data): Promise<unknown> {
+  if (!ctx.guestAdapter) throw new Error('SQLite and filesystem operations require environment.qemu.guest_adapter_port');
+  return guestOperation(ctx.guestAdapter, p);
 }
 
 export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
@@ -167,7 +118,7 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
     try {
       switch (p.op) {
         case 'http.request': await http(ctx,p,false); break;
-        case 'sqlite.exec': await sqlite(ctx,p,false); break;
+        case 'sqlite.exec': await sqlite(ctx,p); break;
         case 'browser.goto': await ctx.page!.goto(url(ctx,p.path)); break;
         case 'browser.cookie': await ctx.page!.context().addCookies([{ name:p.name,value:String(p.value),url:url(ctx,'/') }]); break;
         case 'browser.click': await locator(ctx.page!,p.locator).click(); break;
@@ -185,22 +136,13 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
 async function read(ctx: Context, p: Data): Promise<unknown> {
   switch (p.op) {
     case 'http.read': return http(ctx,p,true);
-    case 'sqlite.read': return sqlite(ctx,p,true);
+    case 'sqlite.read': return sqlite(ctx,p);
     case 'fs.exists':
     case 'fs.text':
     case 'fs.size':
     case 'fs.modified': {
-      if (ctx.guestAdapter) return guestOperation(ctx.guestAdapter, p);
-      const path = await workPath(ctx,p.path);
-      if (p.op === 'fs.text') return readFile(path,'utf8');
-      try {
-        const info = await stat(path);
-        if (p.op === 'fs.exists') return true;
-        return p.op === 'fs.size' ? info.size : info.mtimeMs;
-      } catch (error) {
-        if (p.op === 'fs.exists' && (error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-        throw error;
-      }
+      if (!ctx.guestAdapter) throw new Error('SQLite and filesystem operations require environment.qemu.guest_adapter_port');
+      return guestOperation(ctx.guestAdapter, p);
     }
     case 'browser.text': return (await locator(ctx.page!,p.locator).innerText({timeout:1000})).trim();
     case 'browser.title': return ctx.page!.title();
@@ -283,7 +225,12 @@ export function deviceUse(name: string, browser?: string | null): Data {
   return rest;
 }
 
-export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Context) => Promise<void>) {
+export async function physicalBranches(
+  branches: BranchStep[],
+  leaf: (ctx: Context) => Promise<void>,
+  options: { browser?: boolean } = {},
+) {
+  const useBrowser = options.browser !== false;
   const config = JSON.parse(process.env.PINBALL_QEMU_CONFIG!);
   const project = test.info().project;
   const worker = spawn('python3', [config.program], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -334,42 +281,45 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
     }
     const deadline = Date.now() + config.timeout_seconds * 1000;
     let error: unknown;
-    let stage = "Chromium/CDP unavailable";
+    let stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
     while (Date.now() < deadline) {
       try {
-        stage = 'Chromium/CDP unavailable';
-        const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
-        if (!response.ok) throw new Error('CDP endpoint returned HTTP ' + response.status);
-        const info = await response.json();
-        if (!info.Browser?.includes(config.browser_version)) {
-          throw new Error('Chromium build does not match the configured browser version');
-        }
-        hostBrowser = await chromium.connectOverCDP(endpoint.cdp, { noDefaults: true, timeout: 5000 });
-        const contexts = hostBrowser.contexts();
-        const pages = contexts[0]?.pages() ?? [];
-        if (contexts.length !== 1 || pages.length !== 1) {
-          throw new Error('The QEMU provider requires one Chromium context with one page');
-        }
-        const page = pages[0];
-        const use = project.use as Data;
-        await page.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
-        if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
-          cdpSession = await page.context().newCDPSession(page);
-          if (use.viewport) {
-            await cdpSession.send('Emulation.setDeviceMetricsOverride', {
-              width: use.viewport.width,
-              height: use.viewport.height,
-              deviceScaleFactor: use.deviceScaleFactor ?? 1,
-              mobile: Boolean(use.isMobile),
-              screenWidth: use.screen?.width ?? use.viewport.width,
-              screenHeight: use.screen?.height ?? use.viewport.height,
-            });
+        let page: Page | undefined;
+        if (useBrowser) {
+          stage = 'Chromium/CDP unavailable';
+          const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
+          if (!response.ok) throw new Error('CDP endpoint returned HTTP ' + response.status);
+          const info = await response.json();
+          if (!info.Browser?.includes(config.browser_version)) {
+            throw new Error('Chromium build does not match the configured browser version');
           }
-          if (use.hasTouch) {
-            await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+          hostBrowser = await chromium.connectOverCDP(endpoint.cdp, { noDefaults: true, timeout: 5000 });
+          const contexts = hostBrowser.contexts();
+          const pages = contexts[0]?.pages() ?? [];
+          if (contexts.length !== 1 || pages.length !== 1) {
+            throw new Error('The QEMU provider requires one Chromium context with one page');
           }
-          if (use.userAgent) {
-            await cdpSession.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent });
+          page = pages[0];
+          const use = project.use as Data;
+          await page.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
+          if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
+            cdpSession = await page.context().newCDPSession(page);
+            if (use.viewport) {
+              await cdpSession.send('Emulation.setDeviceMetricsOverride', {
+                width: use.viewport.width,
+                height: use.viewport.height,
+                deviceScaleFactor: use.deviceScaleFactor ?? 1,
+                mobile: Boolean(use.isMobile),
+                screenWidth: use.screen?.width ?? use.viewport.width,
+                screenHeight: use.screen?.height ?? use.viewport.height,
+              });
+            }
+            if (use.hasTouch) {
+              await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+            }
+            if (use.userAgent) {
+              await cdpSession.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent });
+            }
           }
         }
         if (config.ready_path) {
@@ -384,12 +334,17 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
         }
         if (key && config.restore_path) {
           stage = 'Guest restore validation failed';
-          const validation = await page.request.get(endpoint.http + config.restore_path, { timeout: 1000, maxRedirects: 0 });
-          try {
-            if (!validation.ok()) throw new Error('Guest rejected restored application state');
-          } finally { await validation.dispose(); }
+          if (page) {
+            const validation = await page.request.get(endpoint.http + config.restore_path, { timeout: 1000, maxRedirects: 0 });
+            try {
+              if (!validation.ok()) throw new Error('Guest rejected restored application state');
+            } finally { await validation.dispose(); }
+          } else {
+            const validation = await fetch(endpoint.http + config.restore_path, { redirect: 'manual', signal: AbortSignal.timeout(1000) });
+            if (!validation.ok) throw new Error('Guest rejected restored application state');
+          }
         }
-        return { workDir: '', page, baseURL: 'http://127.0.0.1:' + config.app_port, httpURL: endpoint.http, guestAdapter: endpoint.adapter };
+        return { page, baseURL: 'http://127.0.0.1:' + config.app_port, httpURL: endpoint.http, guestAdapter: endpoint.adapter };
       } catch (cause) {
         error = cause;
         await closeBrowser();
@@ -443,6 +398,15 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
     parent = key;
     return entry;
   });
+  const captureFailure = async (active: Context | undefined) => {
+    if (runOptions.unsafeArtifacts && useBrowser && active?.page) {
+      const path = test.info().outputPath('failure.png');
+      const ok = await active.page.screenshot({ path }).then(() => true, () => false);
+      if (ok) {
+        await test.info().attach('failure.png', { path, contentType: 'image/png' });
+      }
+    }
+  };
   try {
     const lookup = await request('lookup', { entries });
     if (lookup.failure) {
@@ -487,17 +451,25 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
         await test.step('Create snapshot ' + branches[i].name, async () => {
           await branches[i].run(active);
           if (config.quiesce_path) {
-            const response = await active.page!.request.post(active.httpURL + config.quiesce_path, {
-              timeout: config.timeout_seconds * 1000, maxRedirects: 0,
-            });
+            const response = active.page
+              ? await active.page.request.post(active.httpURL + config.quiesce_path, {
+                  timeout: config.timeout_seconds * 1000, maxRedirects: 0,
+                })
+              : await fetch(active.httpURL + config.quiesce_path, {
+                  method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(config.timeout_seconds * 1000),
+                });
             try {
-              if (!response.ok()) throw new Error('Guest rejected snapshot preparation');
-            } finally { await response.dispose(); }
+              const ok = typeof response.ok === 'function' ? response.ok() : response.ok;
+              if (!ok) throw new Error('Guest rejected snapshot preparation');
+            } finally {
+              if ('dispose' in response) await response.dispose();
+            }
           }
           await closeBrowser();
           await request('save', { key: entries[i].key });
         });
       } catch (error) {
+        await captureFailure(ctx);
         if (error instanceof Error && error.message.includes('PINBALL_FAILURE:')) {
           await request('failed', entries[i]);
         }
@@ -506,7 +478,13 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
       ctx = await reconnect(entries[i].key);
     }
     await request('unlock');
-    await leaf(ctx ?? await reconnect(null));
+    const active = ctx ?? await reconnect(null);
+    try {
+      await leaf(active);
+    } catch (error) {
+      await captureFailure(active);
+      throw error;
+    }
   } finally {
     try { await closeBrowser(); }
     finally {
@@ -514,13 +492,6 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
       await exited;
     }
   }
-}
-
-export async function replayBranch(ctx: Context, name: string, setup: Check): Promise<void> {
-  if (!ctx.isolated) {
-    throw new Error('Branch replay requires a fixture with an independent baseURL and isolated: true');
-  }
-  await test.step(redact('Replay branch ' + name), setup);
 }
 
 export async function verify(label: string, checks: Check[]): Promise<void> {

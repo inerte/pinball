@@ -17,13 +17,12 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps --only-shell chromium firefox
       - run: python3 validation/verify.py
       - run: python3 validation/physical/guest-adapter-test.py
       - run: python3 validation/physical/cache-test.py
   managed-guest-kvm:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -1,4 +1,9 @@
-fixture = "./app.mjs"
-
 [matrix]
 device = ["Desktop Chrome"]
+
+[environment.qemu]
+managed_image = ".pinball/guest"
+app_port = 8080
+ready_path = "/health"
+guest_adapter_port = 9230
+fingerprint_inputs = ["app.py", "provision", "start"]

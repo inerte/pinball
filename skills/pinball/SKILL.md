@@ -21,8 +21,8 @@ and existing behavioral files before drafting scenarios.
 5. Run `pinball check`, use `pinball explain` to confirm bindings and
    composition, and execute the targeted file with `pinball run`.
 6. On failure, inspect the expected and actual evidence and both source
-   locations. Check fixture assumptions and reproduce the product behavior
-   through the declared interface. Keep assertion strength and semantic
+   locations. Check guest environment assumptions and reproduce the product
+   behavior through the declared interface. Keep assertion strength and semantic
    coverage when fixing the underlying issue.
 
 Use synthetic data. Query the framework guide for adapter arguments,

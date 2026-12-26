@@ -4,7 +4,7 @@ mod diagnostic;
 mod environment;
 use environment::{
     build_managed_guest, manage_cache, project_cache, project_config, project_matrix, qemu_config,
-    qemu_settings,
+    qemu_settings, validate_environment_config,
 };
 mod language;
 mod semantics;
@@ -306,6 +306,7 @@ fn compile(
         }
     }
     let config = project_config(root)?;
+    validate_environment_config(&config)?;
     let default_matrix = project_matrix(&config)?;
     let parsing = start.elapsed();
     let resolution = Instant::now();
@@ -412,28 +413,15 @@ fn compile(
             resolution.elapsed().as_micros()
         );
     }
-    if branches.is_empty() {
-        for test in &mut tests {
-            let test = test.as_object_mut().unwrap();
-            test.remove("parent");
-            test.remove("ancestors");
-        }
-        Ok(json!({"version":1,"tests":tests}))
-    } else {
-        let provider = config
-            .get("environment")
-            .and_then(|v| v.get("provider"))
-            .and_then(toml::Value::as_str);
-        if !tests.is_empty() {
-            let required: std::collections::BTreeSet<_> = tests
-                .iter()
-                .flat_map(|test| test["ancestors"].as_array().unwrap())
-                .filter_map(Value::as_str)
-                .collect();
-            branch_ir.retain(|name, _| required.contains(name.as_str()));
-        }
-        Ok(json!({"version":2,"branches":branch_ir,"tests":tests,"provider":provider}))
+    if !tests.is_empty() {
+        let required: std::collections::BTreeSet<_> = tests
+            .iter()
+            .flat_map(|test| test["ancestors"].as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect();
+        branch_ir.retain(|name, _| required.contains(name.as_str()));
     }
+    Ok(json!({"version":2,"branches":branch_ir,"tests":tests,"provider":"qemu"}))
 }
 fn save_if_missing(path: &Path, body: &str) -> Result<()> {
     if !path.exists() {
@@ -451,7 +439,7 @@ fn init(root: &Path, runtime: Option<&str>) -> Result<()> {
     save_if_missing(&root.join("tests/.gitkeep"), "")?;
     save_if_missing(
         &root.join("pinball.toml"),
-        "# Optional fixture module exporting async start({ workDir }).\n# fixture = \"./app.mjs\"\n",
+        "# Configure [environment.qemu] and optional [matrix] defaults here.\n",
     )?;
     save_if_missing(&root.join(".gitignore"), ".pinball/\nnode_modules/\n")?;
     if let Some(runtime) = runtime {
@@ -525,7 +513,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
                 flags.insert(token);
                 continue;
             }
-            "--base-url" | "--redact-file" if execution => {}
+            "--redact-file" if execution => {}
             "--root" => {}
             "--payload" | "--output" | "--browser" | "--cache" if command == "guest" => {}
             "--runtime" if command == "init" => {}
@@ -569,7 +557,6 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         fs::read_to_string(path).context("could not read --redact-file as UTF-8")?;
     }
     let run_options = json!({
-        "baseURL": option("--base-url"),
         "unsafeArtifacts": unsafe_artifacts,
         "qemuDiagnostics": qemu_diagnostics,
         "redactFile": redact_file,
@@ -578,9 +565,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         println!(
             "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor> [path or query] [--root DIR] [--json]"
         );
-        println!(
-            "Execution options: --base-url URL, --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH"
-        );
+        println!("Execution options: --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH");
         println!("Compiler timings: --timings");
         return Ok(0);
     }
@@ -687,8 +672,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
                 "hardware_virtualization":hvf,"qemu":qemu,"guest_inputs_available":images,
             "host_memory_bytes":memory_bytes,"available_project_disk_bytes":available_disk_bytes,
             "dependencies_installed":installed,
-                "snapshot_provider":"qemu requires macOS ARM64 (HVF) or Linux x86_64 (KVM) and a configured Chromium guest",
-                "replay_provider":"available with an isolated fixture",
+                "snapshot_provider":"qemu requires macOS ARM64 (HVF) or Linux x86_64 (KVM) and a configured guest",
             }))?
         );
         return Ok(0);
@@ -1063,84 +1047,47 @@ fn execute(
 ) -> Result<u8> {
     let config = project_config(root)?;
     let ir: Value = serde_json::from_slice(&fs::read(output.join("pinball-ir.json"))?)?;
-    let needs_branches = ir["tests"]
-        .as_array()
-        .is_some_and(|tests| tests.iter().any(|scenario| scenario["parent"].is_string()));
-    let provider = config
-        .get("environment")
-        .and_then(|v| v.get("provider"))
-        .and_then(toml::Value::as_str);
-    let mut vm_config = None;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let run_dir = base.join(format!("qemu-run-{}-{nonce}", std::process::id()));
-    if needs_branches {
-        match provider {
-            Some("replay") if args.first().is_some_and(|arg| arg == "branch") => {
-                eprintln!("branch build requires a persistent snapshot provider");
-                return Ok(3);
-            }
-            Some("replay")
-                if config
-                    .get("fixture")
-                    .and_then(toml::Value::as_str)
-                    .is_some() => {}
-            Some("qemu") => match qemu_config(root, &config, &ir, &run_dir, args) {
-                Ok(settings) => vm_config = Some(settings),
-                Err(error) => {
-                    eprintln!("{error:#}");
-                    return Ok(3);
-                }
-            },
-            _ => {
-                eprintln!(
-                    "branch execution requires a configured provider and an isolated application environment"
-                );
-                return Ok(3);
-            }
+    let vm_config = match qemu_config(root, &config, &ir, &run_dir, args) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("{error:#}");
+            return Ok(3);
         }
-    }
+    };
     let status_path = base.join(format!("status-{}", std::process::id()));
     let _ = fs::remove_file(&status_path);
     touch_compiled_dir(output);
     let mut command = Command::new("pnpm");
-    if let Some(config) = &vm_config {
-        command.env("PINBALL_QEMU_CONFIG", config.to_string());
-    }
     command
         .args(["exec", "playwright", "test", "--config"])
         .arg(output.join("playwright.config.ts"))
         .current_dir(root)
         .env("PINBALL_ROOT", root)
         .env("PINBALL_RUN_OPTIONS", run_options.to_string())
-        .env(
-            "PINBALL_FIXTURE",
-            config.get("fixture").and_then(|v| v.as_str()).unwrap_or(""),
-        )
+        .env("PINBALL_QEMU_CONFIG", vm_config.to_string())
         .env("PINBALL_STATUS", &status_path)
         .env(
             "PINBALL_ARTIFACT_DIR",
             base.join(format!("artifacts-{}", std::process::id())),
         )
         .env("PINBALL_JSON", if json_output { "1" } else { "0" })
+        .arg(format!("--workers={}", vm_config["max_concurrent"]))
+        .arg(format!(
+            "--timeout={}",
+            vm_config["timeout_seconds"].as_u64().unwrap() * 1000 * 3
+        ))
         .args(
             args.iter()
                 .position(|a| a == "--")
                 .map(|i| &args[i + 1..])
                 .unwrap_or(&[]),
         );
-    if let Some(config) = &vm_config {
-        command.arg(format!("--workers={}", config["max_concurrent"]));
-        command.arg(format!(
-            "--timeout={}",
-            config["timeout_seconds"].as_u64().unwrap() * 1000 * 3
-        ));
-    }
     let result = command.status();
-    if vm_config.is_some() {
-        let _ = fs::remove_dir_all(run_dir);
-    }
+    let _ = fs::remove_dir_all(run_dir);
     let assertion = fs::read_to_string(&status_path).is_ok_and(|s| s == "assertion");
     let _ = fs::remove_file(status_path);
     if run_options["unsafeArtifacts"] != true {

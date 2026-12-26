@@ -105,8 +105,8 @@ eventually consistent evidence. Omit it for a single read.
 | --- | --- |
 | Browser | `browser.goto` takes `path`. `browser.title` and `browser.url` take no locator (`browser.url` accepts optional `part = "pathname"` or `"path"`, defaulting to `"href"`). `browser.click`, `browser.fill`, `browser.select`, `browser.text`, `browser.value`, `browser.attribute`, `browser.visible`, and `browser.enabled` take `locator`. Fill and select also take `value`, and attribute takes `name`. Setup can use `browser.cookie` with `name` and `value`. |
 | HTTP | `http.request` takes `path`, optional `method`, `headers`, JSON `body`, and expected `status` (default 200). `http.read` allows GET or HEAD with optional `result = "status"` or `"text"`, or JSON `field` as a JSON Pointer. Browser scenarios share cookies with the page. |
-| SQLite | `sqlite.exec` is a setup primitive. `sqlite.read` returns one scalar by default, or rows with `result = "rows"`. Both take `sql`, optional positional `args`, and optional `path` relative to the fixture directory. The default is `app.sqlite`. |
-| Filesystem | `fs.exists`, `fs.text`, `fs.size`, and `fs.modified` take a fixture-relative `path`. Modification time is in milliseconds. |
+| SQLite | `sqlite.exec` is a setup primitive. `sqlite.read` returns one scalar by default, or rows with `result = "rows"`. Both take `sql`, optional positional `args`, and optional `path` relative to the guest adapter workspace. The default is `app.sqlite`. |
+| Filesystem | `fs.exists`, `fs.text`, `fs.size`, and `fs.modified` take a guest-adapter-workspace-relative `path`. Modification time is in milliseconds. |
 
 A browser locator uses one of `role` with optional accessible `name`,
 `label`, `text`, `testid`, or `css`. Any can be nested under a `scope`
@@ -114,16 +114,18 @@ locator. Accessible roles and labels are usually easiest to maintain.
 
 ## Start the system under test
 
-Pass `pinball run --base-url http://localhost:3000` for a running application, or set
-`fixture = "./app.mjs"` in `pinball.toml`. A fixture module exports
-`async start({ workDir })` and returns `{ baseURL, close }`. It runs once
-per Playwright attempt and can provision isolated application state under
-`workDir`. The runner calls `close` and cleans up the directory.
-See each example for a fixture module.
+Configure `[environment.qemu]` in `pinball.toml` pointing to a prepared
+managed guest image (`managed_image = ".pinball/guest"`) or custom
+`kernel`/`initrd`/`disk`. Pinball runs every scenario in an isolated QEMU
+snapshot environment on macOS Apple Silicon (HVF) or Linux x86_64 (KVM).
+For browserless services, build the guest with `pinball guest build --browser none`
+and omit browser/device matrices. For SQLite and filesystem observations, start
+`/pinball/guest-adapter.py` inside the guest and set
+`environment.qemu.guest_adapter_port = 9230`.
 
 Observations use read capabilities. SQLite also enforces a read-only
 connection and authorizer. HTTP observation endpoints must honor GET/HEAD
-semantics on the server. Fixtures are trusted application code.
+semantics on the server. Guest images are trusted application code.
 
 ## Diagnose a failure
 
@@ -148,7 +150,7 @@ the artifacts can retain full browser and network contents.
 
 ## Share prerequisites across tests
 
-Use [branch definitions and environment providers](branches.md) to prepare
+Use [branch definitions and QEMU snapshot environments](branches.md) to prepare
 an independent starting environment for each test. A failed branch
-assertion stops its descendants. The QEMU provider can persist successful
-prerequisites across invocations.
+assertion stops its descendants. Pinball persists successful prerequisites
+across invocations.

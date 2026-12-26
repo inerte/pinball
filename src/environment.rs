@@ -15,6 +15,23 @@ pub fn project_config(root: &Path) -> Result<toml::Table> {
     }
 }
 
+pub fn validate_environment_config(config: &toml::Table) -> Result<()> {
+    if config.get("fixture").is_some() {
+        bail!("pinball.toml: fixture is no longer supported; configure [environment.qemu]");
+    }
+    if let Some(other) = config
+        .get("environment")
+        .and_then(|v| v.get("provider"))
+        .and_then(toml::Value::as_str)
+        && other != "qemu"
+    {
+        bail!(
+            "pinball.toml: unsupported environment.provider {other:?}; Pinball uses QEMU snapshot environments"
+        );
+    }
+    Ok(())
+}
+
 pub fn project_matrix(
     config: &toml::Table,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
@@ -114,14 +131,17 @@ pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
         },
     );
 
-    for (key, value) in [
+    let mut managed = vec![
         ("kernel", json!(directory.join("vmlinuz"))),
         ("initrd", json!(directory.join("initrd"))),
         ("disk", json!(directory.join("root.qcow2"))),
         ("kernel_args", json!(kernel_args)),
-        ("browser_version", guest["browser_version"].clone()),
         ("cdp_port", json!(9223)),
-    ] {
+    ];
+    if guest["browser_version"].is_string() {
+        managed.push(("browser_version", guest["browser_version"].clone()));
+    }
+    for (key, value) in managed {
         if options.insert(key.into(), value).is_some() {
             bail!("environment.qemu.{key} is supplied by the managed image");
         }
@@ -136,6 +156,7 @@ pub fn qemu_config(
     run: &Path,
     args: &[String],
 ) -> Result<Value> {
+    validate_environment_config(config)?;
     if !qemu_host_supported() {
         bail!("the QEMU provider requires macOS on Apple Silicon or Linux x86_64 with KVM");
     }
@@ -147,14 +168,16 @@ pub fn qemu_config(
     let settings_object = settings
         .as_object_mut()
         .context("missing [environment.qemu] configuration")?;
-    for key in [
-        "kernel",
-        "initrd",
-        "disk",
-        "kernel_args",
-        "browser_version",
-        "ready_path",
-    ] {
+    let any_browser = ir["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|test| test["browser"] == true);
+    let mut required = vec!["kernel", "initrd", "disk", "kernel_args", "ready_path"];
+    if any_browser {
+        required.push("browser_version");
+    }
+    for key in required {
         if settings_object
             .get(key)
             .and_then(Value::as_str)
@@ -209,12 +232,7 @@ pub fn qemu_config(
             && value.as_object().is_none_or(|o| o.values().all(supports))
             && value.as_array().is_none_or(|a| a.iter().all(supports))
     }
-    for test in ir["tests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|test| test["parent"].is_string())
-    {
+    for test in ir["tests"].as_array().unwrap() {
         if test["environments"]
             .as_array()
             .unwrap()

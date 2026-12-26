@@ -1,21 +1,12 @@
-# Exercise the transfer UI across browser and appearance combinations.
+# Exercise the transfer UI across appearance combinations.
 test "Transfer $25"
+from "Alice on Account Summary"
 
 matrix
-  browser
-    Chromium
-    Firefox
   appearance
     light
     dark
 
-setup
-  Alice has a balance of $100
-  Bob has a balance of $0
-  Alice is signed in
-
-do Alice opens the application
-state Alice is on Account Summary
 expect Alice sees a balance of $100
 
 do Alice opens Transfer
@@ -31,11 +22,10 @@ expect
   Alice was charged no additional fees
 
 test "Reject transfer with insufficient funds"
+from "Accounts initialized"
 
 setup
   Alice has a balance of $10
-  Bob has a balance of $0
-  Alice is signed in
 
 do Alice opens the application
 do Alice opens Transfer

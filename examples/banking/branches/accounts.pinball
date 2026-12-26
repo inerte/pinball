@@ -1,0 +1,10 @@
+branch "Accounts initialized"
+setup
+  Alice has a balance of $100
+  Bob has a balance of $0
+  Alice is signed in
+
+branch "Alice on Account Summary"
+from "Accounts initialized"
+do Alice opens the application
+state Alice is on Account Summary

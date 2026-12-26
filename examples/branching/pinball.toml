@@ -1,7 +1,8 @@
-fixture = "./app.mjs"
-
-[environment]
-provider = "replay"
-
 [matrix]
 device = ["Desktop Chrome"]
+
+[environment.qemu]
+managed_image = ".pinball/guest"
+app_port = 8080
+ready_path = "/health"
+fingerprint_inputs = ["app.mjs", "provision", "start"]

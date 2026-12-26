@@ -46,42 +46,14 @@ git clone https://github.com/inerte/pinball.git
 cd pinball
 cargo build --locked
 pnpm install --frozen-lockfile
-target/debug/pinball run --root examples/tasks
+target/debug/pinball check --root examples/branching
 ```
 
-To run the [banking suite](examples/banking/tests/transfer.pinball) across
-Chromium and Firefox in light and dark modes, install the browser binaries.
-
-```sh
-pnpm exec playwright install --only-shell chromium firefox
-target/debug/pinball run --root examples/banking
-```
-
-Try the built-in defect to see how Pinball reports a regression. The following
-command should exit with code 1. A transfer incurs an unexpected $1 fee, and
-both the displayed balance and the fee check fail.
-
-```sh
-BANKING_DEFECT=1 target/debug/pinball run --root examples/banking
-```
-
-## Branch from a reusable environment
-
-Place reusable prerequisites in `branches/` and keep each outcome in its own
-test. Descendants can edit or delete the same seeded item independently.
-
-```text
-test "Delete a memory"
-from "Memory created"
-
-do I delete the memory
-do I reopen the memory
-expect The saved memory is ""
-```
-
-The [branching example](examples/branching) can run in isolated replay mode.
-On Apple Silicon (HVF) and Linux x86_64 (KVM), the QEMU provider also supports
-persistent Linux snapshots with a running Chromium instance. See the
+Pinball runs every scenario inside a persistent, isolated QEMU snapshot
+environment (macOS Apple Silicon with HVF, or Linux x86_64 with KVM).
+Build the guest image and run the [branching](examples/branching),
+[tasks](examples/tasks) (browserless), and [banking](examples/banking)
+examples with `python3 validation/physical/managed.py`. See the
 [environment setup and cache guide](docs/branches.md).
 
 ## Review what a test exercises
@@ -132,6 +104,8 @@ cargo test --locked
 python3 validation/verify.py
 ```
 
-The suite checks both examples, intentional failures, and installation into a
-fresh repository. See [architecture and limitations](docs/architecture.md)
-for the trust boundaries around fixtures, observations, and artifacts.
+The suite checks example compilation, config rejections, and installation into
+a fresh repository. Run `python3 validation/physical/managed.py` to execute
+all three examples live inside managed QEMU snapshot guests. See
+[architecture and limitations](docs/architecture.md) for the trust boundaries
+around guest images, observations, and artifacts.

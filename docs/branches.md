@@ -27,21 +27,9 @@ target/debug/pinball branch graph --root examples/branching
 target/debug/pinball run --root examples/branching -- --workers=2
 ```
 
-The replay fixture starts a fresh local app per attempt and repeats its
-prerequisites. Browser scenarios also receive a fresh context. Browserless
-scenarios can use HTTP, SQLite, and filesystem operations directly.
-
-```toml
-fixture = "./app.mjs"
-
-[environment]
-provider = "replay"
-```
-
-A replay fixture must return
-`isolated: true` and an independent `baseURL` from `start({workDir})`. Only set
-this flag if each call provisions its own mutable resources. Shared services
-and credentials are outside what Pinball can verify for a replay fixture.
+Every scenario executes in a persistent, isolated QEMU snapshot environment
+(macOS Apple Silicon with HVF or Linux x86_64 with KVM). `fixture` and
+`provider = "replay"` are no longer supported.
 
 ## Managed Linux guest
 
@@ -63,8 +51,11 @@ pinball guest build --payload /path/to/app.tar --root /path/to/project
 ```
 
 `--output` defaults to `environment.qemu.managed_image` from `pinball.toml`.
-Set `--browser` if the recipe installs Chromium outside `/usr/bin/chromium`.
-Shared Alpine boot files and the pinned Debian root filesystem are cached in
+Set `--browser` if the recipe installs Chromium outside `/usr/bin/chromium`,
+or pass `--browser none` for a browserless guest (Pinball skips launching
+Chromium and the CDP relay). Pinball installs `guest-adapter.py` at
+`/pinball/guest-adapter.py` in every managed guest for SQLite and filesystem
+operations. Shared Alpine boot files and the pinned Debian root filesystem are cached in
 `~/Library/Caches/pinball/managed-linux` on macOS or
 `$XDG_CACHE_HOME/pinball/managed-linux` (`~/.cache/pinball/managed-linux`) on
 Linux; pass `--cache` to override that directory. On Linux, install
@@ -161,11 +152,11 @@ with the restored browser session after capture to reject expired or
 otherwise unsuitable application state.
 
 The runtime reconnects to the existing tab through CDP without navigating
-or creating a browser context. HTTP operations use the guest's forwarded
-application port. The initial physical browser provider supports Chromium. Use replay for
-Firefox. For filesystem and SQLite operations, install
-[runtime/guest-adapter.py](../runtime/guest-adapter.py) in the guest, start it
-with a dedicated writable directory, and set
+or creating a browser context (or skips CDP for browserless scenarios). HTTP
+operations use the guest's forwarded application port. QEMU physical browser
+snapshots currently support Chromium. For filesystem and SQLite operations,
+every managed guest includes `/pinball/guest-adapter.py`; start it in your
+`start` script with a dedicated writable directory and set
 `environment.qemu.guest_adapter_port = 9230`.
 
 ```sh

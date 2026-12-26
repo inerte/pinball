@@ -35,11 +35,14 @@ if busybox grep -q pinball_provision /proc/cmdline; then
     busybox mkdir -p /guest/app /guest/pinball
     busybox tar -xf /app.tar -C /guest/app
     busybox cp /cdp-relay.py /guest/pinball/
+    busybox cp /guest-adapter.py /guest/pinball/
     busybox cp /browser-command /guest/pinball/
     busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./provision'
     busybox chroot /guest /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
     browser=$(busybox cat /browser-command)
-    busybox chroot /guest "$browser" --version
+    if [ -n "$browser" ]; then
+        busybox chroot /guest "$browser" --version
+    fi
     for item in proc sys dev; do busybox umount "/guest/$item"; done
     busybox umount /guest
     busybox umount /data
@@ -55,8 +58,10 @@ busybox mount -o bind /data/profile /guest/browser-profile
 busybox mount -t tmpfs tmpfs /guest/dev/shm
 browser=$(busybox cat /guest/pinball/browser-command)
 busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./start' &
-busybox chroot /guest python3 /pinball/cdp-relay.py &
-busybox chroot /guest "$browser" --headless --no-sandbox --disable-dev-shm-usage --disable-gpu \
-    --disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1" \
-    --no-first-run --user-data-dir=/browser-profile --remote-debugging-port=9222 about:blank &
+if [ -n "$browser" ]; then
+    busybox chroot /guest python3 /pinball/cdp-relay.py &
+    busybox chroot /guest "$browser" --headless --no-sandbox --disable-dev-shm-usage --disable-gpu \
+        --disable-background-networking --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1" \
+        --no-first-run --user-data-dir=/browser-profile --remote-debugging-port=9222 about:blank &
+fi
 wait

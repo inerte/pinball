@@ -1,5 +1,6 @@
 # The scenario boots only the task service.
 test "Export completed task"
+from "Task service ready"
 
 do Create task paperwork
 do Complete task paperwork
@@ -10,6 +11,7 @@ expect
   The export contains paperwork
 
 test "Archive a task"
+from "Task service ready"
 do Create task follow-up
 do Archive task follow-up
 expect Task follow-up is archived

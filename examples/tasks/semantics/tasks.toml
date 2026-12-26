@@ -1,4 +1,11 @@
 # Task vocabulary uses only HTTP and filesystem primitives.
+[[operation]]
+id = "service-ready"
+kind = "observation"
+phrase = "The task service is ready"
+read = { op = "http.read", path = "/health", result = "status" }
+compare = { equals = 200 }
+
 [types.TaskKey]
 pattern = "[A-Za-z0-9-]+"
 

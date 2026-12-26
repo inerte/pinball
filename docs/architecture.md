@@ -13,9 +13,8 @@ operations back to the behavioral phrase and the TOML definition. The
 execution cache includes file contents, paths, compiler sources, dependency
 versions, the host configuration, and any affected-test filter.
 
-Playwright owns concurrency, retry attempts, workers, and browser fixtures.
-A whole-test retry provisions a fresh fixture. The generated code requests
-the page fixture only for scenarios with browser operations.
+Playwright owns concurrency, retry attempts, and workers. Each test runs in
+its own isolated QEMU snapshot clone.
 
 The POC keeps a single Rust package. Its ambiguity check deliberately
 rejects intersecting token shapes even when parameter constraints could
@@ -23,7 +22,7 @@ disambiguate them. Vocabulary suggestions use shared literal tokens and
 reverse dependency queries use semantic IDs. There is no automatic rewrite
 of ambiguous or unknown phrases.
 
-The application fixture module is trusted. Browser observation primitives
+Guest images are trusted application code. Browser observation primitives
 only inspect the page and SQLite reads also use a read-only authorized
 connection. An HTTP read depends on the application implementing read-only
 GET and HEAD endpoints. Raw Playwright browser artifacts remain off by
@@ -47,8 +46,8 @@ required no framework changes.
 ## Persistent environments
 
 Branch declarations compile into a provider-independent dependency graph and
-IR v2. Replay executes the required chain inside an isolated fixture. On
-Apple Silicon (HVF) and Linux x86_64 (KVM), QEMU restores the deepest usable
+IR v2 targeting QEMU snapshots. On Apple Silicon (HVF) and Linux x86_64 (KVM),
+QEMU restores the deepest usable
 ancestor using an external snapshot: a thin QCOW2 overlay backed by the
 snapshot's `disk.qcow2` plus an immutable `vmstate.bin` migration stream
 loaded via QMP `migrate-incoming`, then connects Playwright to the Chromium
