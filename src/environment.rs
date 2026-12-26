@@ -60,6 +60,21 @@ pub fn project_matrix(
     Ok(matrix)
 }
 
+fn qemu_host_supported() -> bool {
+    cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    ))
+}
+
+fn host_guest_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    }
+}
+
 pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
     let mut settings = serde_json::to_value(config)?;
     let options = settings
@@ -83,15 +98,27 @@ pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
     if guest["schema"] != 1 {
         bail!("unsupported managed guest manifest schema");
     }
+    if let Some(arch) = guest.get("arch").and_then(Value::as_str)
+        && arch != host_guest_arch()
+    {
+        bail!(
+            "managed guest architecture {arch:?} does not match host architecture {:?}",
+            host_guest_arch()
+        );
+    }
+    let kernel_args = guest.get("kernel_args").and_then(Value::as_str).unwrap_or(
+        if host_guest_arch() == "arm64" {
+            "console=ttyAMA0 rdinit=/pinball-init quiet"
+        } else {
+            "console=ttyS0 rdinit=/pinball-init quiet"
+        },
+    );
 
     for (key, value) in [
         ("kernel", json!(directory.join("vmlinuz"))),
         ("initrd", json!(directory.join("initrd"))),
         ("disk", json!(directory.join("root.qcow2"))),
-        (
-            "kernel_args",
-            json!("console=ttyAMA0 rdinit=/pinball-init quiet"),
-        ),
+        ("kernel_args", json!(kernel_args)),
         ("browser_version", guest["browser_version"].clone()),
         ("cdp_port", json!(9223)),
     ] {
@@ -109,8 +136,8 @@ pub fn qemu_config(
     run: &Path,
     args: &[String],
 ) -> Result<Value> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        bail!("the QEMU provider requires macOS on Apple Silicon");
+    if !qemu_host_supported() {
+        bail!("the QEMU provider requires macOS on Apple Silicon or Linux x86_64 with KVM");
     }
     let qemu = config
         .get("environment")
@@ -237,7 +264,17 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 pub fn project_cache(root: &Path, cache: Option<&str>) -> PathBuf {
     let base = cache.map(|p| root.join(p)).unwrap_or_else(|| {
-        PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("Library/Caches/pinball")
+        if cfg!(target_os = "macos") {
+            PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("Library/Caches/pinball")
+        } else {
+            env::var_os("XDG_CACHE_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".cache")
+                })
+                .join("pinball")
+        }
     });
     let namespace = fnv1a_64(root.as_os_str().as_encoded_bytes());
     base.join(format!("{namespace:016x}"))
@@ -281,8 +318,8 @@ pub fn build_managed_guest(
     browser: Option<&str>,
     cache: Option<&Path>,
 ) -> Result<()> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        bail!("managed Linux guests require macOS on Apple Silicon");
+    if !qemu_host_supported() {
+        bail!("managed Linux guests require macOS on Apple Silicon or Linux x86_64 with KVM");
     }
     let script = runtime_script(root, "managed_guest.py")?;
     let mut command = Command::new("python3");

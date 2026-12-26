@@ -83,3 +83,30 @@ with tempfile.TemporaryDirectory() as temporary:
             assert expected in str(error), error
     else:
         raise AssertionError("The oversized snapshot was accepted")
+
+import managed_guest
+from qemu import host_platform
+
+darwin_qemu = host_platform("Darwin", "arm64")
+assert darwin_qemu["qemu_bin"] == "qemu-system-aarch64" and darwin_qemu["clone_cmd"] == ["cp", "-c"]
+assert host_platform("Darwin", "aarch64") == darwin_qemu
+linux_qemu = host_platform("Linux", "x86_64")
+assert linux_qemu["qemu_bin"] == "qemu-system-x86_64" and "kvm" in linux_qemu["machine_args"]
+assert linux_qemu["blk_device"] == "virtio-blk-pci" and linux_qemu["net_device"] == "virtio-net-pci"
+assert host_platform("Linux", "amd64") == linux_qemu
+
+darwin_guest = managed_guest.host_profile("Darwin", "arm64")
+assert darwin_guest["arch"] == "arm64" and darwin_guest["console"] == "ttyAMA0"
+linux_guest = managed_guest.host_profile("Linux", "x86_64")
+assert linux_guest["arch"] == "x86_64" and linux_guest["console"] == "ttyS0"
+assert linux_guest["debian_layer"] == "95e67d9a68c49a4851abf3fb57c4ce47e2062edebb16dd0a4bd711b40f37a13b"
+for fn in (host_platform, managed_guest.host_profile):
+    try:
+        fn("Linux", "arm64")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError(f"{fn.__name__} accepted unsupported platform")
+
+assert str(managed_guest.default_cache("Darwin")).endswith("Library/Caches/pinball/managed-linux")
+assert str(managed_guest.default_cache("Linux")).endswith("pinball/managed-linux")

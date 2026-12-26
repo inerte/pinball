@@ -586,7 +586,12 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     }
     if command == "doctor" {
         let config = project_config(&root)?;
-        let qemu = Command::new("qemu-system-aarch64")
+        let qemu_bin = if cfg!(target_arch = "aarch64") {
+            "qemu-system-aarch64"
+        } else {
+            "qemu-system-x86_64"
+        };
+        let qemu = Command::new(qemu_bin)
             .arg("--version")
             .output()
             .ok()
@@ -598,22 +603,40 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
                     .unwrap_or("")
                     .to_owned()
             });
-        let hvf = Command::new("sysctl")
-            .args(["-n", "kern.hv_support"])
-            .output()
-            .ok()
-            .is_some_and(|result| result.status.success() && result.stdout == b"1\n");
-        let memory_bytes = Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-            });
+        let hvf = if cfg!(target_os = "macos") {
+            Command::new("sysctl")
+                .args(["-n", "kern.hv_support"])
+                .output()
+                .ok()
+                .is_some_and(|result| result.status.success() && result.stdout == b"1\n")
+        } else {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/kvm")
+                .is_ok()
+        };
+        let memory_bytes = if cfg!(target_os = "macos") {
+            Command::new("sysctl")
+                .args(["-n", "hw.memsize"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
+        } else {
+            fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("MemTotal:"))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .and_then(|kib| kib.checked_mul(1024))
+            })
+        };
         let available_disk_bytes = Command::new("df")
             .arg("-k")
             .arg(&root)
@@ -664,7 +687,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
                 "hardware_virtualization":hvf,"qemu":qemu,"guest_inputs_available":images,
             "host_memory_bytes":memory_bytes,"available_project_disk_bytes":available_disk_bytes,
             "dependencies_installed":installed,
-                "snapshot_provider":"qemu requires macOS ARM64, HVF and a configured Chromium guest",
+                "snapshot_provider":"qemu requires macOS ARM64 (HVF) or Linux x86_64 (KVM) and a configured Chromium guest",
                 "replay_provider":"available with an isolated fixture",
             }))?
         );

@@ -45,7 +45,8 @@ and credentials are outside what Pinball can verify for a replay fixture.
 
 ## Managed Linux guest
 
-On Apple Silicon, Pinball can prepare a Debian ARM64 test disk from an
+On Apple Silicon (HVF) and Linux x86_64 (KVM), Pinball can prepare a Debian
+test disk matching the host architecture (`arm64` or `x86_64`) from an
 application bundle. The bundle is a tar archive with two shell scripts at
 its root:
 
@@ -64,10 +65,14 @@ pinball guest build --payload /path/to/app.tar --root /path/to/project
 `--output` defaults to `environment.qemu.managed_image` from `pinball.toml`.
 Set `--browser` if the recipe installs Chromium outside `/usr/bin/chromium`.
 Shared Alpine boot files and the pinned Debian root filesystem are cached in
-`~/Library/Caches/pinball/managed-linux`; pass `--cache` to override that
-directory. Pinball owns the kernel, boot files, networking, browser profile,
-and CDP relay. It records the installed browser version in the prepared manifest
-and reuses the disk when its build inputs match. Test boots run offline.
+`~/Library/Caches/pinball/managed-linux` on macOS or
+`$XDG_CACHE_HOME/pinball/managed-linux` (`~/.cache/pinball/managed-linux`) on
+Linux; pass `--cache` to override that directory. On Linux, install
+`qemu-system-x86`, `qemu-utils`, `cpio`, and `libarchive-tools`, and ensure
+`/dev/kvm` is readable and writable by the current user. Pinball owns the
+kernel, boot files, networking, browser profile, and CDP relay. It records the
+installed browser version and architecture in the prepared manifest and reuses
+the disk when its build inputs match. Test boots run offline.
 
 ```toml
 [environment]
@@ -208,8 +213,9 @@ and rejection reports the candidate size, occupied quota, limit, and
 shortfall.
 
 By default snapshots live in a project namespace under
-`~/Library/Caches/pinball`. Set `environment.qemu.cache` to move that
-namespace to a different APFS volume. Snapshot directories require
+`~/Library/Caches/pinball` on macOS or `$XDG_CACHE_HOME/pinball`
+(`~/.cache/pinball`) on Linux. Set `environment.qemu.cache` to move that
+namespace to a different volume. Snapshot directories require
 owner-only permissions. They can contain the complete application and
 browser session. Keep them outside version control. The quota conservatively
 counts the allocated bytes reported for each image, including shared

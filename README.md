@@ -80,8 +80,8 @@ expect The saved memory is ""
 ```
 
 The [branching example](examples/branching) can run in isolated replay mode.
-On Apple Silicon, the QEMU provider also supports persistent Linux ARM64
-snapshots with a running Chromium instance. See the
+On Apple Silicon (HVF) and Linux x86_64 (KVM), the QEMU provider also supports
+persistent Linux snapshots with a running Chromium instance. See the
 [environment setup and cache guide](docs/branches.md).
 
 ## Review what a test exercises

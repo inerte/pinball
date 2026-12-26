@@ -5,8 +5,12 @@ export PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
 busybox mount -t devtmpfs devtmpfs /dev
 busybox mount -t proc proc /proc
 busybox mount -t sysfs sysfs /sys
-for module in virtio_mmio virtio_blk virtio_net ext4; do busybox modprobe "$module"; done
-exec </dev/ttyAMA0 >/dev/ttyAMA0 2>&1
+for module in virtio_mmio virtio_pci virtio_blk virtio_net ext4; do busybox modprobe "$module" 2>/dev/null || true; done
+console=/dev/ttyAMA0
+if busybox grep -q 'console=ttyS0' /proc/cmdline || { [ ! -c /dev/ttyAMA0 ] && [ -c /dev/ttyS0 ]; }; then
+    console=/dev/ttyS0
+fi
+exec <"$console" >"$console" 2>&1
 busybox ip link set lo up
 busybox ip link set eth0 up
 busybox ip addr add 10.0.2.15/24 dev eth0

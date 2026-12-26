@@ -332,7 +332,11 @@ expect The viewport width is 393
          resolved_guest],
         text=True,
     ).strip()
-    assert cache_dir.endswith("Library/Caches/pinball/managed-linux"), cache_dir
+    assert (
+        cache_dir.endswith("Library/Caches/pinball/managed-linux")
+        or cache_dir.endswith(".cache/pinball/managed-linux")
+        or cache_dir.endswith("/pinball/managed-linux")
+    ), cache_dir
     (host / "semantics/new.toml").write_text("""
 [[operation]]
 id = "report-not-written"

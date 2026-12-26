@@ -1,10 +1,11 @@
-"""Private worker protocol for Pinball's macOS QEMU provider."""
+"""Private worker protocol for Pinball's QEMU provider (macOS HVF and Linux KVM)."""
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import signal
 import socket
@@ -12,6 +13,38 @@ import subprocess
 import sys
 import tempfile
 import time
+
+PLATFORMS = {
+    ("Darwin", "arm64"): {
+        "qemu_bin": "qemu-system-aarch64",
+        "machine_args": ["-machine", "virt-11.2,gic-version=3", "-accel", "hvf", "-cpu", "host"],
+        "blk_device": "virtio-blk-device",
+        "net_device": "virtio-net-device",
+        "clone_cmd": ["cp", "-c"],
+    },
+    ("Linux", "x86_64"): {
+        "qemu_bin": "qemu-system-x86_64",
+        "machine_args": ["-machine", "q35", "-accel", "kvm", "-cpu", "host", "-vga", "none"],
+        "blk_device": "virtio-blk-pci",
+        "net_device": "virtio-net-pci",
+        "clone_cmd": ["cp", "--reflink=auto", "--sparse=always"],
+    },
+}
+
+
+def host_platform(system=None, machine=None):
+    system = platform.system() if system is None else system
+    machine = platform.machine() if machine is None else machine
+    if machine == "aarch64":
+        machine = "arm64"
+    elif machine == "amd64":
+        machine = "x86_64"
+    try:
+        return PLATFORMS[(system, machine)]
+    except KeyError:
+        raise RuntimeError(
+            f"QEMU provider is not supported on {system} {machine} (supported: macOS arm64, Linux x86_64)"
+        )
 
 
 def digest(path):
@@ -46,10 +79,18 @@ def fingerprint(config):
     config["program"] = str(program)
     identities["runtime"] = digest(next(path for path in (program.with_name("index.js"), program.with_name("index.ts"))
                                         if path.is_file() and (path.suffix == ".ts" or not (program.parent / "scripts").exists())))
+    host_info = host_platform()
+    if platform.system() == "Linux":
+        kvm = Path("/dev/kvm")
+        if not kvm.exists() or not os.access(kvm, os.R_OK | os.W_OK):
+            raise RuntimeError("/dev/kvm is unavailable or not readable/writable by the current user")
+        host_version = f"linux-{platform.release()}"
+    else:
+        host_version = subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip()
     config["identity"] = {
         "files": identities,
-        "host": subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip(),
-        "qemu": subprocess.check_output(["qemu-system-aarch64", "--version"], text=True).splitlines()[0],
+        "host": host_version,
+        "qemu": subprocess.check_output([host_info["qemu_bin"], "--version"], text=True).splitlines()[0],
         "provider": digest(Path(__file__)),
     }
     return config
@@ -62,7 +103,7 @@ def free_port():
 
 
 def clone(source, target):
-    subprocess.run(["cp", "-c", source, target], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([*host_platform()["clone_cmd"], source, target], check=True, stdout=subprocess.DEVNULL)
 
 
 class Machine:
@@ -81,14 +122,16 @@ class Machine:
             f"hostfwd=tcp:127.0.0.1:{self.ports[name]}-10.0.2.15:{guest}"
             for name, guest in services.items()
         )
+        host_info = host_platform()
         log = stack.enter_context(tempfile.TemporaryFile())
         self.process = subprocess.Popen([
-            "qemu-system-aarch64", "-machine", "virt-11.2,gic-version=3", "-accel", "hvf",
-            "-cpu", "host", "-m", str(config["memory_mib"]), "-smp", str(config["cpus"]),
+            host_info["qemu_bin"], *host_info["machine_args"],
+            "-m", str(config["memory_mib"]), "-smp", str(config["cpus"]),
             "-display", "none", "-serial", f"file:{control_dir}/serial", "-S", "-kernel", config["kernel"],
             "-initrd", config["initrd"], "-append", config["kernel_args"],
             "-blockdev", f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}",
-            "-device", "virtio-blk-device,drive=disk", "-device", "virtio-net-device,netdev=net",
+            "-device", f"{host_info['blk_device']},drive=disk",
+            "-device", f"{host_info['net_device']},netdev=net",
             "-netdev", "user,id=net,restrict=on," + forwards,
             "-qmp", f"unix:{qmp},server=on,wait=off",
         ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)

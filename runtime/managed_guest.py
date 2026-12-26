@@ -1,11 +1,13 @@
-"""Prepare a Pinball-managed ARM64 Linux guest from an application bundle."""
+"""Prepare a Pinball-managed Linux guest (ARM64 or x86_64) from an application bundle."""
 
 import argparse
 import fcntl
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -15,12 +17,55 @@ from urllib.request import Request, urlopen
 RUNTIME = Path(__file__).resolve().parent
 MANAGED = RUNTIME / "managed"
 
-
-def default_cache():
-    return Path.home() / "Library" / "Caches" / "pinball" / "managed-linux"
-# Debian trixie-slim ARM64, pinned to the single layer of the official image.
-DEBIAN_LAYER = "9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed"
+PROFILES = {
+    ("Darwin", "arm64"): {
+        "arch": "arm64",
+        # Debian trixie-slim ARM64, pinned to the single layer of the official image.
+        "debian_layer": "9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed",
+        "alpine_arch": "aarch64",
+        "qemu_bin": "qemu-system-aarch64",
+        "machine_args": ["-machine", "virt-11.2,gic-version=3", "-accel", "hvf", "-cpu", "host"],
+        "blk_device": "virtio-blk-device",
+        "net_device": "virtio-net-device",
+        "console": "ttyAMA0",
+    },
+    ("Linux", "x86_64"): {
+        "arch": "x86_64",
+        # Debian trixie-slim amd64, pinned to the single layer of the official image.
+        "debian_layer": "95e67d9a68c49a4851abf3fb57c4ce47e2062edebb16dd0a4bd711b40f37a13b",
+        "alpine_arch": "x86_64",
+        "qemu_bin": "qemu-system-x86_64",
+        "machine_args": ["-machine", "q35", "-accel", "kvm", "-cpu", "host", "-vga", "none"],
+        "blk_device": "virtio-blk-pci",
+        "net_device": "virtio-net-pci",
+        "console": "ttyS0",
+    },
+}
 ALPINE_RELEASE = "3.23.8"
+
+
+def host_profile(system=None, machine=None):
+    system = platform.system() if system is None else system
+    machine = platform.machine() if machine is None else machine
+    if machine == "aarch64":
+        machine = "arm64"
+    elif machine == "amd64":
+        machine = "x86_64"
+    try:
+        return PROFILES[(system, machine)]
+    except KeyError:
+        raise RuntimeError(
+            f"Managed Linux guests are not supported on {system} {machine} (supported: macOS arm64, Linux x86_64)"
+        )
+
+
+def default_cache(system=None):
+    system = platform.system() if system is None else system
+    if system == "Darwin":
+        return Path.home() / "Library" / "Caches" / "pinball" / "managed-linux"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".cache"
+    return base / "pinball" / "managed-linux"
 
 
 def run(*args, **kwargs):
@@ -35,9 +80,9 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def debian_archive(cache):
-    archive = cache / f"debian-{DEBIAN_LAYER}.tar.gz"
-    if archive.exists() and sha256(archive) == DEBIAN_LAYER:
+def debian_archive(cache, layer):
+    archive = cache / f"debian-{layer}.tar.gz"
+    if archive.exists() and sha256(archive) == layer:
         return archive
 
     with urlopen(
@@ -45,30 +90,37 @@ def debian_archive(cache):
     ) as response:
         token = json.load(response)["token"]
     request = Request(
-        f"https://registry-1.docker.io/v2/library/debian/blobs/sha256:{DEBIAN_LAYER}",
+        f"https://registry-1.docker.io/v2/library/debian/blobs/sha256:{layer}",
         headers={"Authorization": f"Bearer {token}"},
     )
     with tempfile.TemporaryDirectory(dir=cache) as directory:
         pending = Path(directory) / archive.name
         with urlopen(request, timeout=60) as response, pending.open("wb") as output:
             shutil.copyfileobj(response, output)
-        if sha256(pending) != DEBIAN_LAYER:
+        if sha256(pending) != layer:
             raise RuntimeError("Debian root filesystem does not match the pinned digest")
         pending.replace(archive)
     return archive
 
 
-def boot_files(cache):
-    boot = cache / "boot"
+def boot_files(cache, profile):
+    boot = cache / f"boot-{profile['arch']}"
     kernel, initrd = boot / "vmlinuz-virt", boot / "initramfs-virt"
     if kernel.is_file() and initrd.is_file():
         return kernel, initrd
-    iso = f"alpine-virt-{ALPINE_RELEASE}-aarch64.iso"
-    url = f"https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/{iso}"
+    if shutil.which("bsdtar") is None:
+        raise RuntimeError(
+            "bsdtar is required to extract the Alpine boot ISO (install libarchive-tools on Linux)"
+        )
+    alpine_arch = profile["alpine_arch"]
+    iso = f"alpine-virt-{ALPINE_RELEASE}-{alpine_arch}.iso"
+    url = f"https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/{alpine_arch}/{iso}"
     with tempfile.TemporaryDirectory(dir=cache) as directory:
         stage = Path(directory)
         run("curl", "-fsSLO", url, "-O", url + ".sha256", cwd=stage)
-        run("shasum", "-a", "256", "-c", iso + ".sha256", cwd=stage)
+        expected = (stage / (iso + ".sha256")).read_text().split()[0]
+        if sha256(stage / iso) != expected:
+            raise RuntimeError(f"Alpine boot ISO {iso} does not match its published SHA-256 checksum")
         run("bsdtar", "-xf", iso, "boot/vmlinuz-virt", "boot/initramfs-virt", cwd=stage)
         boot.mkdir(exist_ok=True)
         for target in (kernel, initrd):
@@ -86,10 +138,16 @@ def write_initrd(base, destination, staging, paths):
 
 
 def prepare_locked(payload, browser, output, cache):
+    profile = host_profile()
+    if platform.system() == "Linux":
+        kvm = Path("/dev/kvm")
+        if not kvm.exists() or not os.access(kvm, os.R_OK | os.W_OK):
+            raise RuntimeError("/dev/kvm is unavailable or not readable/writable by the current user")
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    kernel, initrd = boot_files(cache)
+    kernel, initrd = boot_files(cache, profile)
     inputs = {
-        "debian_layer": DEBIAN_LAYER,
+        "arch": profile["arch"],
+        "debian_layer": profile["debian_layer"],
         "payload": sha256(payload),
         "browser": browser,
         **{path.name: sha256(path) for path in [kernel, initrd, Path(__file__), *MANAGED.iterdir()] if path.is_file()},
@@ -108,7 +166,7 @@ def prepare_locked(payload, browser, output, cache):
         stage = Path(directory)
         shutil.copy2(MANAGED / "init", stage / "pinball-init")
         shutil.copy2(MANAGED / "cdp-relay.py", stage / "cdp-relay.py")
-        shutil.copyfile(debian_archive(cache), stage / "linux-root.tar.gz")
+        shutil.copyfile(debian_archive(cache, profile["debian_layer"]), stage / "linux-root.tar.gz")
         shutil.copyfile(payload, stage / "app.tar")
         (stage / "browser-command").write_text(browser + "\n")
         prepared = stage / "prepared"
@@ -119,14 +177,15 @@ def prepare_locked(payload, browser, output, cache):
         disk = prepared / "root.qcow2"
         run("qemu-img", "create", "-f", "qcow2", disk, "4G")
         boot_log = output.with_suffix(".provision.log")
+        console = profile["console"]
         with boot_log.open("wb") as log:
             run(
-                "qemu-system-aarch64", "-machine", "virt-11.2,gic-version=3", "-accel", "hvf", "-cpu", "host",
+                profile["qemu_bin"], *profile["machine_args"],
                 "-m", "3072", "-smp", "2", "-display", "none", "-serial", "stdio", "-no-reboot",
                 "-kernel", kernel, "-initrd", provision_initrd,
-                "-append", "console=ttyAMA0 rdinit=/pinball-init panic=1 quiet pinball_provision",
-                "-drive", f"if=none,format=qcow2,file={disk},id=disk", "-device", "virtio-blk-device,drive=disk",
-                "-netdev", "user,id=net", "-device", "virtio-net-device,netdev=net",
+                "-append", f"console={console} rdinit=/pinball-init panic=1 quiet pinball_provision",
+                "-drive", f"if=none,format=qcow2,file={disk},id=disk", "-device", f"{profile['blk_device']},drive=disk",
+                "-netdev", "user,id=net", "-device", f"{profile['net_device']},netdev=net",
                 timeout=600, stdout=log, stderr=subprocess.STDOUT,
             )
         serial = boot_log.read_text(errors="replace")
@@ -135,7 +194,13 @@ def prepare_locked(payload, browser, output, cache):
             raise RuntimeError(f"Guest provisioning failed. See {boot_log}")
         write_initrd(initrd, prepared / "initrd", stage, ["pinball-init"])
         shutil.copyfile(kernel, prepared / "vmlinuz")
-        metadata = {"schema": 1, "browser_version": version[1], "inputs": inputs}
+        metadata = {
+            "schema": 1,
+            "arch": profile["arch"],
+            "kernel_args": f"console={console} rdinit=/pinball-init quiet",
+            "browser_version": version[1],
+            "inputs": inputs,
+        }
         (prepared / "guest.json").write_text(json.dumps(metadata, indent=2) + "\n")
         previous = stage / "previous"
         if output.exists():
