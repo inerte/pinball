@@ -117,7 +117,7 @@ def rebase_overlay(image, base_disk):
 
 
 class Machine:
-    def __init__(self, stack, config, image, control_dir, incoming=False):
+    def __init__(self, stack, config, image, control_dir, incoming=False, mock_data_port=None):
         qmp = Path(control_dir) / "qmp"
         services = {"cdp": config["cdp_port"], "http": config["app_port"]}
         if config.get("guest_adapter_port") is not None:
@@ -128,10 +128,22 @@ class Machine:
             while port in self.ports.values():
                 port = free_port()
             self.ports[name] = port
-        forwards = ",".join(
+        net_options = [
             f"hostfwd=tcp:127.0.0.1:{self.ports[name]}-10.0.2.15:{guest}"
             for name, guest in services.items()
-        )
+        ]
+        if mock_data_port is not None and config.get("mocks"):
+            mocks = config["mocks"]
+            guest_host = mocks.get("guest_host", "10.0.2.100")
+            guest_port = mocks.get("guest_port", 9300)
+            bridge_bin = mocks.get("bridge_bin")
+            if bridge_bin and Path(bridge_bin).is_file():
+                bridge_cmd = f"{bridge_bin} _tcp-bridge 127.0.0.1:{mock_data_port}"
+            else:
+                mock_script = Path(__file__).resolve().with_name("mock_server.py")
+                bridge_cmd = f"{sys.executable} {mock_script} --bridge 127.0.0.1 {mock_data_port}"
+            net_options.append(f"guestfwd=tcp:{guest_host}:{guest_port}-cmd:{bridge_cmd}")
+        forwards = ",".join(net_options)
         host_info = host_platform()
         log = stack.enter_context(tempfile.TemporaryFile())
         self.process = subprocess.Popen([
@@ -277,6 +289,15 @@ class Worker:
         self.active_lock = None
         self.slot = None
         self.run_id = config["run_id"]
+        self.mock_server = None
+        if config.get("mocks"):
+            import importlib.util
+            mock_path = Path(__file__).resolve().with_name("mock_server.py")
+            spec = importlib.util.spec_from_file_location("pinball_mock_server", mock_path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self.mock_server = module.MockServer(config["mocks"])
+            stack.callback(self.mock_server.close)
         self.validate_space()
 
     def validate_space(self):
@@ -420,7 +441,15 @@ class Worker:
             create_overlay(backing, image)
             control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
             self.serial_path = control_dir / "serial"
-            self.machine = Machine(guest, self.config, image, control_dir, incoming=(vmstate is not None))
+            mock_data_port = self.mock_server.data_port if self.mock_server else None
+            self.machine = Machine(
+                guest,
+                self.config,
+                image,
+                control_dir,
+                incoming=(vmstate is not None),
+                mock_data_port=mock_data_port,
+            )
             if vmstate is not None:
                 self.machine.load_state(vmstate)
             self.machine.qmp("cont")
@@ -433,7 +462,10 @@ class Worker:
         self.booted_key = key
         self.image = image
         self.guest = guest
-        return {name: f"http://127.0.0.1:{port}" for name, port in self.machine.ports.items()}
+        endpoints = {name: f"http://127.0.0.1:{port}" for name, port in self.machine.ports.items()}
+        if self.mock_server is not None:
+            endpoints["mockControl"] = f"http://127.0.0.1:{self.mock_server.control_port}"
+        return endpoints
 
     def estimate(self, key):
         candidate = self.entries[key]

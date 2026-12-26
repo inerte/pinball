@@ -74,8 +74,10 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         for ancestor in test["ancestors"].as_array().into_iter().flatten() {
             let branch = &ir["branches"][ancestor.as_str().unwrap()];
             output.push_str(&format!(
-                "    {{ name: {}, signature: {}, run: async (ctx) => {{\n",
+                "    {{ name: {}, source: {}, cassette: {}, signature: {}, run: async (ctx) => {{\n",
                 js(ancestor),
+                js(&branch["source"]),
+                js(&branch["cassette"]),
                 js(&branch["signature"]),
             ));
             groups(&mut output, &branch["groups"], 6, &mut mappings);
@@ -83,7 +85,12 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         }
         output.push_str("  ], async (ctx) => {\n");
         groups(&mut output, &test["groups"], 4, &mut mappings);
-        output.push_str(&format!("  }}, {{ browser: {browser} }});\n"));
+        output.push_str(&format!(
+            "  }}, {{ browser: {browser}, name: {}, source: {}, cassette: {} }});\n",
+            js(&test["name"]),
+            js(&test["source"]),
+            js(&test["cassette"]),
+        ));
         output.push_str("});\n");
         fs::write(dir.join(&name), output)?;
         source_maps.insert(name.clone(), mappings);

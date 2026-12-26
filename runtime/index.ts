@@ -2,14 +2,15 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { test, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join as joinPath } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@playwright/test/reporter';
 
 export { test };
 
 type Data = Record<string, any>;
-type Context = { baseURL: string; page?: Page; httpURL: string; guestAdapter?: string };
+type Context = { baseURL: string; page?: Page; httpURL: string; guestAdapter?: string; mockControl?: string };
 type Check = () => Promise<void>;
 
 const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
@@ -113,12 +114,27 @@ async function sqlite(ctx: Context, p: Data): Promise<unknown> {
   return guestOperation(ctx.guestAdapter, p);
 }
 
+async function mockControl(ctx: Context, path: string, body?: Data): Promise<Data> {
+  if (!ctx.mockControl) throw new Error('Mock operations require [mocks] configuration in pinball.toml');
+  const response = await fetch(ctx.mockControl + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(5000),
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? 'Mock control request failed');
+  return payload;
+}
+
 export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   await test.step(redact(p.op), async () => {
     try {
       switch (p.op) {
         case 'http.request': await http(ctx,p,false); break;
         case 'sqlite.exec': await sqlite(ctx,p); break;
+        case 'mock.stub': await mockControl(ctx, '/stub', p); break;
+        case 'mock.reset': await mockControl(ctx, '/reset', p); break;
         case 'browser.goto': await ctx.page!.goto(url(ctx,p.path)); break;
         case 'browser.cookie': await ctx.page!.context().addCookies([{ name:p.name,value:String(p.value),url:url(ctx,'/') }]); break;
         case 'browser.click': await locator(ctx.page!,p.locator).click(); break;
@@ -143,6 +159,36 @@ async function read(ctx: Context, p: Data): Promise<unknown> {
     case 'fs.modified': {
       if (!ctx.guestAdapter) throw new Error('SQLite and filesystem operations require environment.qemu.guest_adapter_port');
       return guestOperation(ctx.guestAdapter, p);
+    }
+    case 'mock.count': {
+      const result = await mockControl(ctx, '/query', { service: p.service, method: p.method, path: p.path });
+      return (result.requests as Data[]).length;
+    }
+    case 'mock.request': {
+      const result = await mockControl(ctx, '/query', { service: p.service, method: p.method, path: p.path });
+      const list = result.requests as Data[];
+      const index = p.index ?? -1;
+      const resolved = index < 0 ? list.length + index : index;
+      const entry = list[resolved];
+      if (!entry) throw new Error('No matching mock request found');
+      const part = p.part ?? 'body';
+      if (part === 'status') return entry.status;
+      if (part === 'path') return entry.path;
+      if (part === 'headers') {
+        if (!p.field) return entry.headers;
+        const target = String(p.field).toLowerCase();
+        const found = Object.entries(entry.headers as Record<string, string>)
+          .find(([k]) => k.toLowerCase() === target);
+        if (!found) throw new Error('Mock request header is missing');
+        return found[1];
+      }
+      if (p.field) {
+        const parsed = entry.body_json !== null && entry.body_json !== undefined
+          ? entry.body_json
+          : JSON.parse(entry.body || 'null');
+        return get(parsed, p.field);
+      }
+      return entry.body_json !== null && entry.body_json !== undefined ? entry.body_json : entry.body;
     }
     case 'browser.text': return (await locator(ctx.page!,p.locator).innerText({timeout:1000})).trim();
     case 'browser.title': return ctx.page!.title();
@@ -213,6 +259,8 @@ export async function observe(ctx: Context, n: Data): Promise<void> {
 
 type BranchStep = {
   name: string;
+  source?: Data;
+  cassette?: string;
   signature: string;
   run: (ctx: Context) => Promise<void>;
 };
@@ -228,7 +276,7 @@ export function deviceUse(name: string, browser?: string | null): Data {
 export async function physicalBranches(
   branches: BranchStep[],
   leaf: (ctx: Context) => Promise<void>,
-  options: { browser?: boolean } = {},
+  options: { browser?: boolean; name?: string; source?: Data; cassette?: string } = {},
 ) {
   const useBrowser = options.browser !== false;
   const config = JSON.parse(process.env.PINBALL_QEMU_CONFIG!);
@@ -344,7 +392,13 @@ export async function physicalBranches(
             if (!validation.ok) throw new Error('Guest rejected restored application state');
           }
         }
-        return { page, baseURL: 'http://127.0.0.1:' + config.app_port, httpURL: endpoint.http, guestAdapter: endpoint.adapter };
+        return {
+          page,
+          baseURL: 'http://127.0.0.1:' + config.app_port,
+          httpURL: endpoint.http,
+          guestAdapter: endpoint.adapter,
+          mockControl: endpoint.mockControl,
+        };
       } catch (cause) {
         error = cause;
         await closeBrowser();
@@ -384,8 +438,16 @@ export async function physicalBranches(
     ...(deviceIdentity ? { device: deviceIdentity } : {}),
   };
   const entries = branches.map(branch => {
+    let cassetteHash: string | undefined;
+    if (config.mocks?.dir && branch.cassette) {
+      const cassettePath = joinPath(config.mocks.dir, branch.cassette);
+      if (existsSync(cassettePath)) {
+        cassetteHash = createHash('sha256').update(readFileSync(cassettePath)).digest('hex');
+      }
+    }
     const key: string = createHash('sha256').update(JSON.stringify({
       parent, definition: branch.signature, identity, project: project.name,
+      ...(cassetteHash ? { cassette: cassetteHash } : {}),
     })).digest('hex');
     const entry = {
       name: branch.name, parent, key,
@@ -393,11 +455,32 @@ export async function physicalBranches(
         branch: createHash('sha256').update(branch.signature).digest('hex'),
         environment: createHash('sha256').update(JSON.stringify(identity)).digest('hex'),
         project: project.name,
+        ...(cassetteHash ? { cassette: cassetteHash } : {}),
       },
     };
     parent = key;
     return entry;
   });
+  const setMockScope = async (active: Context, payload: Data) => {
+    if (active.mockControl && config.mocks) {
+      await mockControl(active, '/scope', { ...payload, mode: config.mocks.mode });
+    }
+  };
+  const flushMockScope = async (active: Context): Promise<Data | undefined> => {
+    if (active.mockControl && config.mocks) {
+      return mockControl(active, '/flush', {});
+    }
+    return undefined;
+  };
+  const appendMockMiss = (error: unknown, flushed: Data | undefined): unknown => {
+    const misses = flushed?.misses as Data[] | undefined;
+    if (!misses?.length) return error;
+    const detail = misses.map(m => m.message).join('\n');
+    if (error instanceof Error) {
+      return new Error(error.message + '\n' + detail);
+    }
+    return new Error(String(error) + '\n' + detail);
+  };
   const captureFailure = async (active: Context | undefined) => {
     if (runOptions.unsafeArtifacts && useBrowser && active?.page) {
       const path = test.info().outputPath('failure.png');
@@ -449,7 +532,27 @@ export async function physicalBranches(
       try {
         const active = ctx;
         await test.step('Create snapshot ' + branches[i].name, async () => {
-          await branches[i].run(active);
+          await setMockScope(active, {
+            kind: 'branch',
+            scenario: branches[i].name,
+            source: branches[i].source,
+            cassette: branches[i].cassette,
+          });
+          let flushed: Data | undefined;
+          let runError: unknown;
+          try {
+            await branches[i].run(active);
+          } catch (error) {
+            runError = error;
+          } finally {
+            flushed = await flushMockScope(active).catch(() => undefined);
+          }
+          if (runError !== undefined) {
+            throw appendMockMiss(runError, flushed);
+          }
+          if ((flushed?.transport_errors as string[] | undefined)?.length) {
+            throw new Error('Mock upstream error: ' + (flushed!.transport_errors as string[]).join('; '));
+          }
           if (config.quiesce_path) {
             const response = active.page
               ? await active.page.request.post(active.httpURL + config.quiesce_path, {
@@ -479,11 +582,27 @@ export async function physicalBranches(
     }
     await request('unlock');
     const active = ctx ?? await reconnect(null);
+    await setMockScope(active, {
+      kind: 'test',
+      scenario: options.name ?? test.info().title,
+      source: options.source,
+      cassette: options.cassette,
+    });
+    let flushed: Data | undefined;
+    let leafError: unknown;
     try {
       await leaf(active);
     } catch (error) {
+      leafError = error;
       await captureFailure(active);
-      throw error;
+    } finally {
+      flushed = await flushMockScope(active).catch(() => undefined);
+    }
+    if (leafError !== undefined) {
+      throw appendMockMiss(leafError, flushed);
+    }
+    if ((flushed?.transport_errors as string[] | undefined)?.length) {
+      throw new Error('Mock upstream error: ' + (flushed!.transport_errors as string[]).join('; '));
     }
   } finally {
     try { await closeBrowser(); }

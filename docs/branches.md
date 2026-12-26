@@ -102,7 +102,12 @@ Node, and supporting packages from Alpine, then shuts down. The Chromium
 build is checked at attachment. Pass `--chromium-version VERSION` to the physical validation script to
 match the packaged browser if Alpine has since updated it. The experiment
 keeps its prepared base image in the ignored `.pinball/feasibility/`
-directory. Test VMs boot with outbound networking disabled.
+directory. Test VMs boot with outbound networking disabled (`restrict=on`). When
+`[mocks]` is configured in `pinball.toml`, Pinball bridges
+`http://10.0.2.100:<guest_port>` (`PINBALL_MOCK_URL`) to a per-worker host mock
+server via QEMU `guestfwd` so external APIs stay offline in replay mode without
+putting real credentials inside the guest or its snapshots. See
+[mock servers and cassette recording](mocks.md).
 The smaller `validation/physical/probe.py` exercises VM RAM and disk cloning.
 The `validation/physical/browser-probe.py` probe also verifies browser
 memory, cookies, storage, and database persistence.

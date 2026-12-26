@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
     archive = next(scratch.glob("*.tgz"))
     with tarfile.open(archive, "r:gz") as bundle:
         members = {member.name: member for member in bundle.getmembers()}
-    for required in ("package/managed_guest.py", "package/guest-adapter.py", "package/managed/init", "package/managed/cdp-relay.py"):
+    for required in ("package/managed_guest.py", "package/mock_server.py", "package/guest-adapter.py", "package/managed/init", "package/managed/cdp-relay.py"):
         assert required in members, f"missing {required} in packaged runtime"
     host = scratch / "host"
     host.mkdir()
@@ -210,4 +210,207 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
         or cache_dir.endswith("/pinball/managed-linux")
     ), cache_dir
 
-print("Validated examples, snapshot-only configs, compiler rejections, cache pruning, and external package adoption.")
+    # --test / -t / --device selection and --record / --live guardrails.
+    exact = json.loads(run(branching, "explain", "--test", "Edit a memory"))
+    assert [t["name"] for t in exact["tests"]] == ["Edit a memory"], exact["tests"]
+    assert exact["tests"][0]["cassette"] == "tests/memory/edit-a-memory.json", exact["tests"][0]
+    sub = json.loads(run(branching, "explain", "-t", "MEMORY"))
+    assert len(sub["tests"]) >= 2 and all("memory" in t["name"].lower() for t in sub["tests"]), sub["tests"]
+    assert "no scenarios matched --test" in run(branching, "check", "--test", "does-not-exist", code=2)
+    assert "unknown Playwright device" in run(branching, "check", "--device", "iPhone 999", code=2)
+    assert "no scenarios matched --device" in run(branching, "check", "--device", "Pixel 7", code=2)
+    dev_only = json.loads(run(branching, "explain", "--device", "Desktop Chrome"))
+    assert all(len(t["environments"]) == 1 and t["environments"][0]["device"] == "Desktop Chrome" for t in dev_only["tests"])
+    assert "cannot be used together" in run(branching, "run", "--record", "--live", code=2)
+    assert "--record-all requires --record" in run(branching, "run", "--record-all", code=2)
+    assert "requires at least one service" in run(branching, "run", "tests/memory.pinball", "--record", code=2)
+    assert "requires at least one service" in run(branching, "run", "--live", code=2)
+
+    mock_proj = scratch / "mock-cli"
+    mock_proj.mkdir()
+    (mock_proj / "semantics").mkdir()
+    (mock_proj / "tests").mkdir()
+    (mock_proj / "semantics/api.toml").write_text("""
+[[operation]]
+id = "stub-api"
+kind = "setup"
+phrase = "The API returns rate limited"
+steps = [{ op = "mock.stub", service = "api", path = "/greet", status = 429, body = { error = "rate_limited" } }]
+
+[[operation]]
+id = "api-calls"
+kind = "observation"
+phrase = "The API was called once"
+read = { op = "mock.count", service = "api", method = "POST", path = "/greet" }
+compare = { equals = 1 }
+""")
+    (mock_proj / "tests/api.pinball").write_text('test "Rate limited"\nsetup The API returns rate limited\nexpect The API was called once\n')
+    (mock_proj / "pinball.toml").write_text('[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\nfingerprint_inputs = ["app.py"]\n')
+    assert "requires [mocks]" in run(mock_proj, "check", code=2)
+    (mock_proj / "pinball.toml").write_text(
+        '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\nfingerprint_inputs = ["app.py"]\n'
+        '[mocks.services.other]\nupstream = "http://127.0.0.1:9999"\n'
+    )
+    assert "undeclared mock service" in run(mock_proj, "check", code=2)
+    (mock_proj / "pinball.toml").write_text(
+        '[matrix]\ndevice = ["Desktop Chrome", "iPhone 15"]\n'
+        '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\nfingerprint_inputs = ["app.py"]\n'
+        '[mocks.services.api]\nupstream = "http://127.0.0.1:9999"\n'
+    )
+    assert "Validated" in run(mock_proj, "check")
+    assert "requires targeting a specific .pinball file" in run(mock_proj, "run", "--record", code=2)
+    # Multi-device record must be rejected before launching QEMU.
+    (mock_proj / "semantics/browser.toml").write_text("""
+[[operation]]
+id = "open-home"
+kind = "action"
+phrase = "Open home"
+steps = [{ op = "browser.goto", path = "/" }]
+""")
+    (mock_proj / "tests/multi.pinball").write_text('test "Multi device"\ndo Open home\n')
+    assert "single matrix environment per test" in run(mock_proj, "run", "tests/multi.pinball", "--record", code=2)
+
+    # Host mock_server.py unit tests (record, secret redaction, chunked body, replay, miss, stub, transport error).
+    import http.server
+    import importlib.util
+    import socket
+    import threading
+    import urllib.error
+    import urllib.request
+
+    spec = importlib.util.spec_from_file_location("pinball_mock_server", ROOT / "runtime/mock_server.py")
+    mock_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mock_mod)
+
+    seen_upstream = []
+    upstream_mode = {"fail": False}
+
+    class DummyUpstream(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b""
+            seen_upstream.append({
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "body": raw.decode("utf-8"),
+            })
+            if upstream_mode["fail"]:
+                self.connection.close()
+                return
+            reply = json.dumps({"greeting": "hello", "echo_secret": "super-secret-value"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie", "sid=secret-cookie")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DummyUpstream)
+    upstream_port = upstream.server_address[1]
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    cassettes_dir = scratch / "cassettes"
+    os.environ["PINBALL_VERIFY_SECRET"] = "super-secret-value"
+    ms = mock_mod.MockServer({
+        "dir": str(cassettes_dir),
+        "mode": "replay",
+        "services": {
+            "api": {
+                "upstream": f"http://127.0.0.1:{upstream_port}",
+                "upstream_headers": {"authorization": "Bearer ${PINBALL_VERIFY_SECRET}"},
+                "redact_headers": ["x-custom-token"],
+            }
+        },
+    })
+    try:
+        def ctrl(path, payload=None):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{ms.control_port}{path}",
+                data=None if payload is None else json.dumps(payload).encode("utf-8"),
+                headers={} if payload is None else {"Content-Type": "application/json"},
+                method="GET" if payload is None else "POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        # Test pinball _tcp-bridge round-trip to mock data plane.
+        ctrl("/scope", {"kind": "test", "scenario": "Record test", "cassette": "tests/api/rec.json", "mode": "record"})
+        raw_req = (
+            b"POST /api/greet HTTP/1.1\r\nHost: 10.0.2.100:9300\r\n"
+            b"Content-Type: application/json\r\nAuthorization: Bearer guest-dummy\r\n"
+            b"X-Custom-Token: custom-secret\r\nTransfer-Encoding: chunked\r\n\r\n"
+            b'10\r\n{"name":"world"}\r\n0\r\n\r\n'
+        )
+        bridged = subprocess.run(
+            [BIN, "_tcp-bridge", f"127.0.0.1:{ms.data_port}"],
+            input=raw_req, capture_output=True, check=True, timeout=5,
+        )
+        assert b"200 OK" in bridged.stdout and b'"greeting": "hello"' in bridged.stdout, bridged.stdout
+        assert seen_upstream[-1]["auth"] == "Bearer super-secret-value", seen_upstream[-1]
+        assert seen_upstream[-1]["body"] == '{"name":"world"}', seen_upstream[-1]
+        flushed = ctrl("/flush", {})
+        assert flushed["cassette_written"] is True and flushed["recorded_count"] == 1, flushed
+        cassette_file = cassettes_dir / "tests/api/rec.json"
+        cassette_raw = cassette_file.read_text("utf-8")
+        assert "super-secret-value" not in cassette_raw and "custom-secret" not in cassette_raw and "secret-cookie" not in cassette_raw, cassette_raw
+        cassette = json.loads(cassette_raw)
+        assert cassette["interactions"][0]["request"]["headers"]["authorization"] == "[REDACTED]"
+        assert cassette["interactions"][0]["request"]["headers"]["x-custom-token"] == "[REDACTED]"
+        assert cassette["interactions"][0]["response"]["headers"]["set-cookie"] == "[REDACTED]"
+
+        # Replay offline + miss detection.
+        del os.environ["PINBALL_VERIFY_SECRET"]
+        ctrl("/scope", {"kind": "test", "scenario": "Record test", "cassette": "tests/api/rec.json", "mode": "replay"})
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ms.data_port}/api/greet",
+            data=b'{"name":"world"}', headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200 and json.loads(resp.read())["greeting"] == "hello"
+        # Second call misses (cassette had 1 interaction).
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("expected 599 miss")
+        except urllib.error.HTTPError as err:
+            assert err.code == 599 and b"PINBALL_MOCK_MISS" in err.read()
+        assert len(ctrl("/flush", {})["misses"]) == 1
+
+        # Programmatic stub (once + delay_ms + body_text) and reset.
+        ctrl("/scope", {"kind": "test", "scenario": "Stub test", "cassette": "tests/api/rec.json", "mode": "replay"})
+        ctrl("/stub", {"service": "api", "path": "/greet", "method": "POST", "status": 429, "body": {"error": "slow"}, "once": True, "delay_ms": 20})
+        t0 = time.monotonic()
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("expected 429 stub")
+        except urllib.error.HTTPError as err:
+            assert err.code == 429 and json.loads(err.read())["error"] == "slow"
+        assert time.monotonic() - t0 >= 0.015
+        # After once=True stub is consumed, cassette handles the next call.
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+        ctrl("/stub", {"service": "api", "path": "/greet", "method": "POST", "status": 503, "body_text": "down", "once": False})
+        ctrl("/reset", {"service": "api"})
+        queried = ctrl("/query", {"service": "api", "method": "POST", "path": "/greet"})
+        assert len(queried["requests"]) == 2 and queried["requests"][0]["status"] == 429
+
+        # Transport error prevents overwriting existing cassette during --record.
+        os.environ["PINBALL_VERIFY_SECRET"] = "super-secret-value"
+        upstream_mode["fail"] = True
+        ctrl("/scope", {"kind": "test", "scenario": "Record test", "cassette": "tests/api/rec.json", "mode": "record"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("expected 598 transport error")
+        except urllib.error.HTTPError as err:
+            assert err.code == 598
+        flushed_err = ctrl("/flush", {})
+        assert flushed_err["cassette_written"] is False and flushed_err["transport_errors"]
+        assert cassette_file.read_text("utf-8") == cassette_raw
+    finally:
+        os.environ.pop("PINBALL_VERIFY_SECRET", None)
+        ms.close()
+        upstream.shutdown()
+        upstream.server_close()
+
+print("Validated examples, snapshot-only configs, CLI selection, mock server, compiler rejections, cache pruning, and external package adoption.")

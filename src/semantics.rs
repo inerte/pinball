@@ -102,11 +102,22 @@ fn allowed(kind: &str, primitive: &str) -> bool {
     match kind {
         "setup" => matches!(
             primitive,
-            "browser.goto" | "browser.cookie" | "http.request" | "sqlite.exec"
+            "browser.goto"
+                | "browser.cookie"
+                | "http.request"
+                | "sqlite.exec"
+                | "mock.stub"
+                | "mock.reset"
         ),
         "action" => matches!(
             primitive,
-            "browser.goto" | "browser.click" | "browser.fill" | "browser.select" | "http.request"
+            "browser.goto"
+                | "browser.click"
+                | "browser.fill"
+                | "browser.select"
+                | "http.request"
+                | "mock.stub"
+                | "mock.reset"
         ),
         "observation" => matches!(
             primitive,
@@ -123,6 +134,8 @@ fn allowed(kind: &str, primitive: &str) -> bool {
                 | "fs.text"
                 | "fs.size"
                 | "fs.modified"
+                | "mock.count"
+                | "mock.request"
         ),
         _ => false,
     }
@@ -578,6 +591,13 @@ impl Vocabulary {
     }
 }
 
+fn is_whole_slot(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        SLOT.captures(s)
+            .is_some_and(|c| c.get(0).unwrap().as_str() == s)
+    })
+}
+
 fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
     let op = value["op"].as_str().context("missing primitive op")?;
     if !allowed(kind, op) {
@@ -594,19 +614,92 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
     {
         bail!("browser.url part must be href, path, or pathname");
     }
+    if op == "mock.stub" {
+        if value.get("body").is_some() && value.get("body_text").is_some() {
+            bail!("mock.stub cannot specify both body and body_text");
+        }
+        if value.get("body_text").is_some_and(|v| !v.is_string()) {
+            bail!("mock.stub body_text must be a string");
+        }
+        if value.get("method").is_some_and(|v| !v.is_string()) {
+            bail!("mock.stub method must be a string");
+        }
+        if let Some(status) = value.get("status")
+            && !is_whole_slot(status)
+            && status.as_i64().is_none_or(|n| !(100..=599).contains(&n))
+        {
+            bail!("mock.stub status must be an integer between 100 and 599");
+        }
+        if let Some(delay) = value.get("delay_ms")
+            && !is_whole_slot(delay)
+            && delay.as_i64().is_none_or(|n| n < 0)
+        {
+            bail!("mock.stub delay_ms must be a non-negative integer");
+        }
+        if let Some(once) = value.get("once")
+            && !is_whole_slot(once)
+            && !once.is_boolean()
+        {
+            bail!("mock.stub once must be a boolean");
+        }
+        if let Some(headers) = value.get("headers")
+            && !is_whole_slot(headers)
+            && !headers
+                .as_object()
+                .is_some_and(|obj| obj.values().all(Value::is_string))
+        {
+            bail!("mock.stub headers must be an object of string values");
+        }
+    }
+    if op == "mock.reset" && value.get("service").is_some_and(|v| !v.is_string()) {
+        bail!("mock.reset service must be a string");
+    }
+    if matches!(op, "mock.count" | "mock.request") {
+        if value.get("method").is_some_and(|v| !v.is_string()) {
+            bail!("{op} method must be a string");
+        }
+        if value.get("path").is_some_and(|v| !v.is_string()) {
+            bail!("{op} path must be a string");
+        }
+    }
+    if op == "mock.request" {
+        if let Some(index) = value.get("index")
+            && !is_whole_slot(index)
+            && index.as_i64().is_none()
+        {
+            bail!("mock.request index must be an integer");
+        }
+        if let Some(part) = value.get("part")
+            && !is_whole_slot(part)
+            && !matches!(part.as_str(), Some("body" | "status" | "headers" | "path"))
+        {
+            bail!("mock.request part must be body, status, headers, or path");
+        }
+        if value.get("field").is_some_and(|v| !v.is_string()) {
+            bail!("mock.request field must be a string");
+        }
+    }
     let required: &[&str] = match op {
         "browser.goto" | "http.read" | "http.request" | "fs.exists" | "fs.text" | "fs.size"
         | "fs.modified" => &["path"],
-        "browser.title" | "browser.url" => &[],
+        "browser.title" | "browser.url" | "mock.reset" => &[],
         "browser.cookie" => &["name", "value"],
         "browser.fill" | "browser.select" => &["locator", "value"],
         "browser.attribute" => &["locator", "name"],
         "sqlite.exec" | "sqlite.read" => &["sql"],
+        "mock.stub" => &["service", "path"],
+        "mock.count" | "mock.request" => &["service"],
         _ => &["locator"],
     };
     for key in required {
-        if value.get(*key).is_none() {
+        let Some(field) = value.get(*key) else {
             bail!("{op} requires {key}");
+        };
+        if matches!(op, "mock.stub" | "mock.count" | "mock.request")
+            && matches!(*key, "service" | "path")
+            && !field.is_string()
+        {
+            bail!("{op} {key} must be a string");
         }
     }
     if op.starts_with("sqlite.") && SLOT.is_match(value["sql"].as_str().unwrap_or_default()) {
@@ -779,4 +872,85 @@ fn observational_capabilities_reject_mutation_and_dynamic_sql() {
             assert!(validate_primitive(kind, &json!({"op": op})).is_err());
         }
     }
+}
+
+#[test]
+fn mock_primitives_enforce_capabilities_and_schema() {
+    for kind in ["setup", "action"] {
+        assert!(
+            validate_primitive(
+                kind,
+                &json!({"op":"mock.stub","service":"openai","path":"/v1/responses","status":429,"body":{"error":"rate_limit"},"once":true,"delay_ms":50,"headers":{"x-test":"1"}})
+            )
+            .is_ok()
+        );
+        assert!(validate_primitive(kind, &json!({"op":"mock.stub","service":"openai","path":"/v1/responses","body_text":"plain"})).is_ok());
+        assert!(validate_primitive(kind, &json!({"op":"mock.stub","service":"openai","path":"/v1/responses","status":"{status}"})).is_ok());
+        assert!(validate_primitive(kind, &json!({"op":"mock.reset"})).is_ok());
+        assert!(validate_primitive(kind, &json!({"op":"mock.reset","service":"openai"})).is_ok());
+        assert!(validate_primitive(kind, &json!({"op":"mock.count","service":"openai"})).is_err());
+        assert!(
+            validate_primitive(kind, &json!({"op":"mock.request","service":"openai"})).is_err()
+        );
+        assert!(
+            validate_primitive(
+                kind,
+                &json!({"op":"mock.stub","service":"openai","path":"/a","body":{},"body_text":"x"})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_primitive(
+                kind,
+                &json!({"op":"mock.stub","service":"openai","path":"/a","status":99})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_primitive(
+                kind,
+                &json!({"op":"mock.stub","service":"openai","path":"/a","delay_ms":-1})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_primitive(
+                kind,
+                &json!({"op":"mock.stub","service":"openai","path":"/a","headers":{"x":123}})
+            )
+            .is_err()
+        );
+        assert!(validate_primitive(kind, &json!({"op":"mock.stub","service":"openai"})).is_err());
+    }
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"mock.stub","service":"openai","path":"/a"})
+        )
+        .is_err()
+    );
+    assert!(validate_primitive("observation", &json!({"op":"mock.reset"})).is_err());
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"mock.count","service":"openai","method":"POST","path":"/v1/responses"})
+        )
+        .is_ok()
+    );
+    assert!(validate_primitive("observation", &json!({"op":"mock.request","service":"openai","index":-1,"part":"body","field":"/input"})).is_ok());
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"mock.request","service":"openai","part":"headers","field":"content-type"})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"mock.request","service":"openai","part":"cookie"})
+        )
+        .is_err()
+    );
+    assert!(validate_primitive("observation", &json!({"op":"mock.count"})).is_err());
 }

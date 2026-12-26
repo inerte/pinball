@@ -3,8 +3,8 @@ mod devices;
 mod diagnostic;
 mod environment;
 use environment::{
-    build_managed_guest, manage_cache, project_cache, project_config, project_matrix, qemu_config,
-    qemu_settings, validate_environment_config,
+    build_managed_guest, fnv1a_64, manage_cache, parse_mocks_config, project_cache, project_config,
+    project_matrix, qemu_config, qemu_settings, validate_environment_config, validate_mocks_in_ir,
 };
 mod language;
 mod semantics;
@@ -236,9 +236,69 @@ fn resolve_groups(scenario: &language::Scenario, vocab: &semantics::Vocabulary) 
     Ok(json!(groups))
 }
 
+fn cassette_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    let capped = if trimmed.len() > 80 {
+        trimmed[..80].trim_end_matches('-')
+    } else {
+        trimmed
+    };
+    if capped.is_empty() {
+        "scenario".to_owned()
+    } else {
+        capped.to_owned()
+    }
+}
+
+fn cassette_paths(
+    scenarios: &[language::Scenario],
+) -> std::collections::BTreeMap<(bool, String, String), String> {
+    let mut counts = std::collections::BTreeMap::<(String, String), usize>::new();
+    for s in scenarios {
+        let stem = s
+            .source
+            .file
+            .strip_suffix(".pinball")
+            .unwrap_or(&s.source.file)
+            .to_owned();
+        let slug = cassette_slug(&s.name);
+        *counts.entry((stem, slug)).or_insert(0) += 1;
+    }
+    let mut result = std::collections::BTreeMap::new();
+    for s in scenarios {
+        let stem = s
+            .source
+            .file
+            .strip_suffix(".pinball")
+            .unwrap_or(&s.source.file)
+            .to_owned();
+        let slug = cassette_slug(&s.name);
+        let file = if counts[&(stem.clone(), slug.clone())] > 1 {
+            let suffix = (fnv1a_64(s.name.as_bytes()) >> 32) as u32;
+            format!("{stem}/{slug}-{suffix:08x}.json")
+        } else {
+            format!("{stem}/{slug}.json")
+        };
+        result.insert((s.branch, s.source.file.clone(), s.name.clone()), file);
+    }
+    result
+}
+
 fn branch_definition(
     declaration: &language::Scenario,
     vocab: &semantics::Vocabulary,
+    cassette: &str,
 ) -> Result<Value> {
     let groups = resolve_groups(declaration, vocab)?;
     let signature = vocab.execution_signature(&groups).to_string();
@@ -246,6 +306,7 @@ fn branch_definition(
         "signature": signature,
         "name": declaration.name, "source": declaration.source,
         "parent": declaration.parent.as_ref().map(|p| &p.0),
+        "cassette": cassette,
         "groups": groups, "matrix": declaration.matrix,
     }))
 }
@@ -256,14 +317,22 @@ fn compile(
     vocab: &semantics::Vocabulary,
     affected: Option<&str>,
     build: Option<&str>,
+    test_filter: Option<&str>,
+    device_filter: Option<&str>,
     timings: bool,
 ) -> Result<Value> {
+    if let Some(device) = device_filter
+        && !crate::devices::is_known_device(device)
+    {
+        bail!("unknown Playwright device {device:?} for --device");
+    }
     let start = Instant::now();
     let mut parsed = vec![];
     for path in paths {
         let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
         parsed.extend(language::parse(&relative, &fs::read_to_string(&path)?)?);
     }
+    let cassettes = cassette_paths(&parsed);
     if let Some(name) = build {
         let source = parsed
             .iter()
@@ -299,9 +368,17 @@ fn compile(
     let mut branch_ir = std::collections::BTreeMap::new();
     if parsed.iter().all(|scenario| scenario.branch) {
         for declaration in branches.values() {
+            let cassette = cassettes
+                .get(&(
+                    true,
+                    declaration.source.file.clone(),
+                    declaration.name.clone(),
+                ))
+                .map(String::as_str)
+                .unwrap_or("");
             branch_ir.insert(
                 declaration.name.clone(),
-                branch_definition(declaration, vocab)?,
+                branch_definition(declaration, vocab, cassette)?,
             );
         }
     }
@@ -310,8 +387,33 @@ fn compile(
     let default_matrix = project_matrix(&config)?;
     let parsing = start.elapsed();
     let resolution = Instant::now();
+    let test_candidates: Vec<&language::Scenario> =
+        parsed.iter().filter(|scenario| !scenario.branch).collect();
+    let selected_tests: Vec<&language::Scenario> = if let Some(filter) = test_filter {
+        let exact: Vec<_> = test_candidates
+            .iter()
+            .copied()
+            .filter(|s| s.name == filter)
+            .collect();
+        let matched = if !exact.is_empty() {
+            exact
+        } else {
+            let needle = filter.to_lowercase();
+            test_candidates
+                .iter()
+                .copied()
+                .filter(|s| s.name.to_lowercase().contains(&needle))
+                .collect()
+        };
+        if matched.is_empty() {
+            bail!("no scenarios matched --test {filter:?}");
+        }
+        matched
+    } else {
+        test_candidates
+    };
     let mut tests = vec![];
-    for scenario in parsed.iter().filter(|scenario| !scenario.branch) {
+    for scenario in selected_tests {
         let ancestors = branch_ancestors(scenario, &branches)?;
         let groups = resolve_groups(scenario, vocab)?;
         let mut uses_browser = browser(&groups);
@@ -319,9 +421,17 @@ fn compile(
         let matrix = effective_matrix(ancestors.iter().copied().chain(std::iter::once(scenario)))?;
         for declaration in &ancestors {
             if !branch_ir.contains_key(&declaration.name) {
+                let cassette = cassettes
+                    .get(&(
+                        true,
+                        declaration.source.file.clone(),
+                        declaration.name.clone(),
+                    ))
+                    .map(String::as_str)
+                    .unwrap_or("");
                 branch_ir.insert(
                     declaration.name.clone(),
-                    branch_definition(declaration, vocab)?,
+                    branch_definition(declaration, vocab, cassette)?,
                 );
             }
             let resolved = &branch_ir[&declaration.name]["groups"];
@@ -387,7 +497,7 @@ fn compile(
                 scenario.source
             );
         }
-        let environments: Vec<_> = browsers
+        let mut environments: Vec<_> = browsers
             .into_iter()
             .flat_map(|b| {
                 let appearances = &appearances;
@@ -404,7 +514,20 @@ fn compile(
                 })
             })
             .collect();
-        tests.push(json!({"name":scenario.name,"source":scenario.source,"groups":groups,"browser":uses_browser,"environments":environments,"parent":scenario.parent.as_ref().map(|p| &p.0),"ancestors":ancestors.iter().map(|a| &a.name).collect::<Vec<_>>()}));
+        if let Some(device) = device_filter {
+            environments.retain(|env| env.get("device").and_then(Value::as_str) == Some(device));
+            if environments.is_empty() {
+                continue;
+            }
+        }
+        let cassette = cassettes
+            .get(&(false, scenario.source.file.clone(), scenario.name.clone()))
+            .cloned()
+            .unwrap_or_default();
+        tests.push(json!({"name":scenario.name,"source":scenario.source,"cassette":cassette,"groups":groups,"browser":uses_browser,"environments":environments,"parent":scenario.parent.as_ref().map(|p| &p.0),"ancestors":ancestors.iter().map(|a| &a.name).collect::<Vec<_>>()}));
+    }
+    if device_filter.is_some() && tests.is_empty() && affected.is_none() {
+        bail!("no scenarios matched --device {:?}", device_filter.unwrap());
     }
     if timings {
         eprintln!(
@@ -421,7 +544,9 @@ fn compile(
             .collect();
         branch_ir.retain(|name, _| required.contains(name.as_str()));
     }
-    Ok(json!({"version":2,"branches":branch_ir,"tests":tests,"provider":"qemu"}))
+    let ir = json!({"version":2,"branches":branch_ir,"tests":tests,"provider":"qemu"});
+    validate_mocks_in_ir(&config, &ir)?;
+    Ok(ir)
 }
 fn save_if_missing(path: &Path, body: &str) -> Result<()> {
     if !path.exists() {
@@ -464,10 +589,18 @@ fn init(root: &Path, runtime: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
-fn run_cache_key(root: &Path, paths: &[PathBuf], affected: Option<&str>) -> Result<String> {
+fn run_cache_key(
+    root: &Path,
+    paths: &[PathBuf],
+    affected: Option<&str>,
+    test_filter: Option<&str>,
+    device_filter: Option<&str>,
+) -> Result<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     affected.hash(&mut hash);
+    test_filter.hash(&mut hash);
+    device_filter.hash(&mut hash);
     for compiler_source in [
         include_str!("main.rs"),
         include_str!("language.rs"),
@@ -505,6 +638,10 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             "--" if command == "run" => break,
             "--json" => continue,
             "--no-cache" if command == "run" => continue,
+            "--record" | "--record-all" | "--live" if command == "run" => {
+                flags.insert(token);
+                continue;
+            }
             "--timings" if matches!(command, "run" | "compile" | "check" | "explain") => {
                 flags.insert(token);
                 continue;
@@ -518,7 +655,8 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             "--payload" | "--output" | "--browser" | "--cache" if command == "guest" => {}
             "--runtime" if command == "init" => {}
             "--used-by" if command == "vocabulary" => {}
-            "--affected" if matches!(command, "run" | "check" | "compile" | "explain") => {}
+            "--affected" | "--test" | "-t" | "--device"
+                if matches!(command, "run" | "check" | "compile" | "explain") => {}
             other if other.starts_with('-') => bail!("unexpected option {other} for {command}"),
             path => {
                 if matches!(command, "cache" | "branch")
@@ -534,15 +672,34 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
                 continue;
             }
         }
+        let key = if token == "-t" { "--test" } else { token };
         let value = tokens
             .next()
             .filter(|v| !v.starts_with('-') && !v.is_empty())
             .with_context(|| format!("missing value for {token}"))?;
-        if options.insert(token, value).is_some() {
-            bail!("duplicate option {token}");
+        if options.insert(key, value).is_some() {
+            bail!("duplicate option {key}");
         }
     }
     let option = |name: &str| options.get(name).copied();
+    let test_filter = option("--test");
+    let device_filter = option("--device");
+    let record = flags.contains("--record");
+    let record_all = flags.contains("--record-all");
+    let live = flags.contains("--live");
+    if record && live {
+        bail!("--record and --live cannot be used together");
+    }
+    if record_all && !record {
+        bail!("--record-all requires --record");
+    }
+    let mock_mode = if record {
+        "record"
+    } else if live {
+        "live"
+    } else {
+        "replay"
+    };
     let root = fs::canonicalize(option("--root").unwrap_or("."))?;
     let unsafe_artifacts = flags.contains("--unsafe-artifacts");
     let qemu_diagnostics = flags.contains("--qemu-diagnostics");
@@ -565,7 +722,11 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         println!(
             "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor> [path or query] [--root DIR] [--json]"
         );
-        println!("Execution options: --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH");
+        println!("Selection options: --test/-t FILTER, --device NAME, --affected ID");
+        println!("Mock options (run): --record [--record-all], --live");
+        println!(
+            "Execution options: --no-cache, --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH"
+        );
         println!("Compiler timings: --timings");
         return Ok(0);
     }
@@ -904,6 +1065,25 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     if paths.is_empty() && build.is_none() {
         bail!("{}: no .pinball files", input.display());
     }
+    if command == "run" && (record || live) {
+        let cfg = project_config(&root)?;
+        let mocks = parse_mocks_config(&root, &cfg)?;
+        let has_services = mocks
+            .as_ref()
+            .and_then(|v| v.get("services"))
+            .and_then(Value::as_object)
+            .is_some_and(|s| !s.is_empty());
+        if !has_services {
+            bail!(
+                "--{mock_mode} requires at least one service under [mocks.services] in pinball.toml"
+            );
+        }
+        if record && !record_all && test_filter.is_none() && !input.is_file() {
+            bail!(
+                "--record requires targeting a specific .pinball file or --test FILTER (or pass --record-all)"
+            );
+        }
+    }
     let branch_directory = root.join("branches");
     if branch_directory.is_dir() {
         for branch_path in semantics::files(&branch_directory, "pinball")? {
@@ -914,13 +1094,27 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     }
     let base = root.join(".pinball");
     let cached = if command == "run" {
-        let key = run_cache_key(&root, &paths, option("--affected"))?;
+        let key = run_cache_key(
+            &root,
+            &paths,
+            option("--affected"),
+            test_filter,
+            device_filter,
+        )?;
         let output = base.join(&key);
         if !flags.contains("--timings")
             && output.join("manifest.json").is_file()
             && output.join("playwright.config.ts").is_file()
         {
-            return execute(&root, &base, &output, args, json_output, &run_options);
+            return execute(
+                &root,
+                &base,
+                &output,
+                args,
+                json_output,
+                &run_options,
+                mock_mode,
+            );
         }
         Some(output)
     } else {
@@ -938,6 +1132,8 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         &vocab,
         option("--affected").or(option("--used-by")),
         build,
+        test_filter,
+        device_filter,
         flags.contains("--timings"),
     )?;
     if command == "vocabulary" {
@@ -1034,7 +1230,15 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         println!("{}", output.display());
         return Ok(0);
     }
-    execute(&root, &base, &output, args, json_output, &run_options)
+    execute(
+        &root,
+        &base,
+        &output,
+        args,
+        json_output,
+        &run_options,
+        mock_mode,
+    )
 }
 
 fn execute(
@@ -1044,14 +1248,28 @@ fn execute(
     args: &[String],
     json_output: bool,
     run_options: &Value,
+    mock_mode: &str,
 ) -> Result<u8> {
     let config = project_config(root)?;
     let ir: Value = serde_json::from_slice(&fs::read(output.join("pinball-ir.json"))?)?;
+    if mock_mode == "record" {
+        for test in ir["tests"].as_array().into_iter().flatten() {
+            if test["environments"]
+                .as_array()
+                .is_none_or(|envs| envs.len() != 1)
+            {
+                let name = test["name"].as_str().unwrap_or("scenario");
+                bail!(
+                    "--record requires a single matrix environment per test (scenario {name:?} has multiple); pass --device \"<Device Name>\""
+                );
+            }
+        }
+    }
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let run_dir = base.join(format!("qemu-run-{}-{nonce}", std::process::id()));
-    let vm_config = match qemu_config(root, &config, &ir, &run_dir, args) {
+    let vm_config = match qemu_config(root, &config, &ir, &run_dir, args, mock_mode) {
         Ok(settings) => settings,
         Err(error) => {
             eprintln!("{error:#}");
@@ -1106,8 +1324,46 @@ fn execute(
         _ => 3,
     })
 }
+fn tcp_bridge(addr: Option<&str>) -> ExitCode {
+    use std::io;
+    use std::net::{Shutdown, TcpStream};
+    let Some(addr) = addr else {
+        eprintln!("_tcp-bridge requires HOST:PORT");
+        return ExitCode::from(2);
+    };
+    let stream = match TcpStream::connect(addr) {
+        Ok(stream) => stream,
+        Err(error) => {
+            eprintln!("_tcp-bridge connect {addr}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let mut writer = match stream.try_clone() {
+        Ok(s) => s,
+        Err(error) => {
+            eprintln!("_tcp-bridge clone: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let upstream = std::thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        let _ = io::copy(&mut stdin, &mut writer);
+        let _ = writer.shutdown(Shutdown::Write);
+    });
+    let mut reader = stream;
+    let mut stdout = io::stdout().lock();
+    let _ = io::copy(&mut reader, &mut stdout);
+    let _ = io::Write::flush(&mut stdout);
+    let _ = upstream.join();
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("_tcp-bridge") {
+        return tcp_bridge(args.get(1).map(String::as_str));
+    }
     let json_output = args
         .iter()
         .take_while(|s| *s != "--")
@@ -1276,5 +1532,74 @@ mod tests {
         assert!(base.join("managed-environment").is_dir());
         assert!(fresh_status.is_file());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cassette_paths_are_deterministic_and_handle_collisions() {
+        let src = |file: &str| language::Source {
+            file: file.to_owned(),
+            start: 0,
+            end: 0,
+            line: 1,
+            column: 1,
+        };
+        let scenarios = vec![
+            language::Scenario {
+                branch: false,
+                parent: None,
+                name: "User can send a message & receive a reply!".into(),
+                source: src("tests/chat-ai.pinball"),
+                steps: vec![],
+                matrix: vec![],
+            },
+            language::Scenario {
+                branch: false,
+                parent: None,
+                name: "foo / bar".into(),
+                source: src("tests/collide.pinball"),
+                steps: vec![],
+                matrix: vec![],
+            },
+            language::Scenario {
+                branch: false,
+                parent: None,
+                name: "foo : bar".into(),
+                source: src("tests/collide.pinball"),
+                steps: vec![],
+                matrix: vec![],
+            },
+            language::Scenario {
+                branch: true,
+                parent: None,
+                name: "Onboarding completed".into(),
+                source: src("branches/account.pinball"),
+                steps: vec![],
+                matrix: vec![],
+            },
+        ];
+        let map = cassette_paths(&scenarios);
+        assert_eq!(
+            map[&(
+                false,
+                "tests/chat-ai.pinball".into(),
+                "User can send a message & receive a reply!".into()
+            )],
+            "tests/chat-ai/user-can-send-a-message-receive-a-reply.json"
+        );
+        assert_eq!(
+            map[&(
+                true,
+                "branches/account.pinball".into(),
+                "Onboarding completed".into()
+            )],
+            "branches/account/onboarding-completed.json"
+        );
+        let a = &map[&(false, "tests/collide.pinball".into(), "foo / bar".into())];
+        let b = &map[&(false, "tests/collide.pinball".into(), "foo : bar".into())];
+        assert_ne!(a, b);
+        assert!(a.starts_with("tests/collide/foo-bar-") && a.ends_with(".json"));
+        assert!(b.starts_with("tests/collide/foo-bar-") && b.ends_with(".json"));
+        assert_eq!(cassette_slug("!!!"), "scenario");
+        assert!(cassette_slug(&"a".repeat(120)).len() == 80);
     }
 }

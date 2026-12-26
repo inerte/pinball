@@ -15,6 +15,166 @@ pub fn project_config(root: &Path) -> Result<toml::Table> {
     }
 }
 
+pub fn parse_mocks_config(root: &Path, config: &toml::Table) -> Result<Option<Value>> {
+    let Some(raw) = config.get("mocks") else {
+        return Ok(None);
+    };
+    let table = raw
+        .as_table()
+        .context("pinball.toml: [mocks] must be a table")?;
+    for key in table.keys() {
+        if !matches!(key.as_str(), "dir" | "guest_port" | "services") {
+            bail!("pinball.toml: unknown [mocks] key {key:?}");
+        }
+    }
+    let dir_str = match table.get("dir") {
+        None => "mocks/cassettes",
+        Some(value) => value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("pinball.toml: [mocks].dir must be a nonempty relative path string")?,
+    };
+    let dir_path = Path::new(dir_str);
+    if dir_path.is_absolute()
+        || dir_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        bail!("pinball.toml: [mocks].dir must be a relative path inside the project root");
+    }
+    let guest_port = match table.get("guest_port") {
+        None => 9300_u64,
+        Some(value) => value
+            .as_integer()
+            .filter(|n| (1..=65535).contains(n))
+            .context("pinball.toml: [mocks].guest_port must be between 1 and 65535")?
+            as u64,
+    };
+    let mut services = serde_json::Map::new();
+    if let Some(raw_services) = table.get("services") {
+        let services_table = raw_services
+            .as_table()
+            .context("pinball.toml: [mocks.services] must be a table")?;
+        for (name, raw_service) in services_table {
+            let valid_name = !name.is_empty()
+                && name.as_bytes()[0].is_ascii_alphanumeric()
+                && name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                });
+            if !valid_name {
+                bail!(
+                    "pinball.toml: invalid mock service name {name:?} (use lowercase letters, digits, '-' or '_')"
+                );
+            }
+            let service = raw_service.as_table().with_context(|| {
+                format!("pinball.toml: [mocks.services.{name}] must be a table")
+            })?;
+            for key in service.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "upstream" | "upstream_headers" | "redact_headers"
+                ) {
+                    bail!("pinball.toml: unknown key {key:?} in [mocks.services.{name}]");
+                }
+            }
+            let mut entry = serde_json::Map::new();
+            if let Some(raw_upstream) = service.get("upstream") {
+                let upstream = raw_upstream.as_str().with_context(|| {
+                    format!("pinball.toml: [mocks.services.{name}].upstream must be a string")
+                })?;
+                if !upstream.starts_with("http://") && !upstream.starts_with("https://") {
+                    bail!(
+                        "pinball.toml: [mocks.services.{name}].upstream must start with http:// or https://"
+                    );
+                }
+                entry.insert("upstream".into(), json!(upstream));
+            }
+            if let Some(raw_headers) = service.get("upstream_headers") {
+                let headers = raw_headers.as_table().with_context(|| {
+                    format!(
+                        "pinball.toml: [mocks.services.{name}].upstream_headers must be a table"
+                    )
+                })?;
+                let mut map = serde_json::Map::new();
+                for (k, v) in headers {
+                    let s = v.as_str().with_context(|| {
+                        format!(
+                            "pinball.toml: [mocks.services.{name}].upstream_headers.{k} must be a string"
+                        )
+                    })?;
+                    map.insert(k.clone(), json!(s));
+                }
+                entry.insert("upstream_headers".into(), Value::Object(map));
+            }
+            if let Some(raw_redact) = service.get("redact_headers") {
+                let redact = raw_redact.as_array().with_context(|| {
+                    format!("pinball.toml: [mocks.services.{name}].redact_headers must be an array")
+                })?;
+                let mut list = Vec::with_capacity(redact.len());
+                for item in redact {
+                    let s = item.as_str().with_context(|| {
+                        format!(
+                            "pinball.toml: [mocks.services.{name}].redact_headers entries must be strings"
+                        )
+                    })?;
+                    list.push(json!(s));
+                }
+                entry.insert("redact_headers".into(), Value::Array(list));
+            }
+            services.insert(name.clone(), Value::Object(entry));
+        }
+    }
+    Ok(Some(json!({
+        "dir": root.join(dir_path),
+        "guest_host": "10.0.2.100",
+        "guest_port": guest_port,
+        "services": services,
+    })))
+}
+
+pub fn validate_mocks_in_ir(config: &toml::Table, ir: &Value) -> Result<()> {
+    let parsed = parse_mocks_config(Path::new("."), config)?;
+    let services = parsed
+        .as_ref()
+        .and_then(|v| v.get("services"))
+        .and_then(Value::as_object);
+    fn check_node(value: &Value, services: Option<&serde_json::Map<String, Value>>) -> Result<()> {
+        if let Some(op) = value.get("op").and_then(Value::as_str)
+            && op.starts_with("mock.")
+        {
+            let Some(declared) = services else {
+                bail!("{op} requires [mocks] configuration in pinball.toml");
+            };
+            if let Some(service) = value.get("service").and_then(Value::as_str)
+                && !declared.contains_key(service)
+            {
+                bail!("{op} references undeclared mock service {service:?}");
+            }
+        }
+        if let Some(obj) = value.as_object() {
+            for item in obj.values() {
+                check_node(item, services)?;
+            }
+        } else if let Some(arr) = value.as_array() {
+            for item in arr {
+                check_node(item, services)?;
+            }
+        }
+        Ok(())
+    }
+    if let Some(branches) = ir.get("branches").and_then(Value::as_object) {
+        for branch in branches.values() {
+            check_node(&branch["groups"], services)?;
+        }
+    }
+    if let Some(tests) = ir.get("tests").and_then(Value::as_array) {
+        for test in tests {
+            check_node(&test["groups"], services)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_environment_config(config: &toml::Table) -> Result<()> {
     if config.get("fixture").is_some() {
         bail!("pinball.toml: fixture is no longer supported; configure [environment.qemu]");
@@ -29,6 +189,7 @@ pub fn validate_environment_config(config: &toml::Table) -> Result<()> {
             "pinball.toml: unsupported environment.provider {other:?}; Pinball uses QEMU snapshot environments"
         );
     }
+    parse_mocks_config(Path::new("."), config)?;
     Ok(())
 }
 
@@ -155,8 +316,10 @@ pub fn qemu_config(
     ir: &Value,
     run: &Path,
     args: &[String],
+    mock_mode: &str,
 ) -> Result<Value> {
     validate_environment_config(config)?;
+    validate_mocks_in_ir(config, ir)?;
     if !qemu_host_supported() {
         bail!("the QEMU provider requires macOS on Apple Silicon or Linux x86_64 with KVM");
     }
@@ -267,11 +430,23 @@ pub fn qemu_config(
         ),
     );
     let result = qemu_tool(root, &["fingerprint"], &settings)?;
+    let mut final_settings = result;
+    if let Some(mut mocks) = parse_mocks_config(root, config)? {
+        let mocks_obj = mocks.as_object_mut().unwrap();
+        mocks_obj.insert("mode".into(), json!(mock_mode));
+        if let Ok(exe) = env::current_exe() {
+            mocks_obj.insert("bridge_bin".into(), json!(exe));
+        }
+        final_settings
+            .as_object_mut()
+            .unwrap()
+            .insert("mocks".into(), mocks);
+    }
     fs::create_dir_all(run)?;
-    Ok(result)
+    Ok(final_settings)
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &byte in bytes {
         hash ^= u64::from(byte);
@@ -429,5 +604,72 @@ device = ["Desktop Chrome", "iPhone 15"]
     ] {
         let table: toml::Table = invalid.parse().unwrap();
         assert!(project_matrix(&table).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn parses_and_validates_mocks_config() {
+    assert!(
+        parse_mocks_config(Path::new("/proj"), &toml::Table::new())
+            .unwrap()
+            .is_none()
+    );
+    let valid: toml::Table = r#"
+[mocks]
+dir = "fixtures/cassettes"
+guest_port = 9400
+
+[mocks.services.openai]
+upstream = "https://api.openai.com"
+upstream_headers = { "authorization" = "Bearer ${OPENAI_API_KEY}" }
+redact_headers = ["x-custom-secret"]
+"#
+    .parse()
+    .unwrap();
+    let parsed = parse_mocks_config(Path::new("/proj"), &valid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed["dir"], json!("/proj/fixtures/cassettes"));
+    assert_eq!(parsed["guest_host"], json!("10.0.2.100"));
+    assert_eq!(parsed["guest_port"], json!(9400));
+    assert_eq!(
+        parsed["services"]["openai"]["upstream"],
+        json!("https://api.openai.com")
+    );
+    assert_eq!(
+        parsed["services"]["openai"]["upstream_headers"]["authorization"],
+        json!("Bearer ${OPENAI_API_KEY}")
+    );
+
+    let ir_ok = json!({
+        "branches": {},
+        "tests": [{ "groups": [{ "operations": [{ "primitive": { "op": "mock.stub", "service": "openai", "path": "/v1/responses" } }] }] }]
+    });
+    assert!(validate_mocks_in_ir(&valid, &ir_ok).is_ok());
+
+    let ir_unknown = json!({
+        "branches": {},
+        "tests": [{ "groups": [{ "operations": [{ "primitive": { "op": "mock.count", "service": "stripe" } }] }] }]
+    });
+    assert!(validate_mocks_in_ir(&valid, &ir_unknown).is_err());
+    assert!(validate_mocks_in_ir(&toml::Table::new(), &ir_ok).is_err());
+
+    for invalid in [
+        "[mocks]\nunknown = true\n",
+        "[mocks]\ndir = \"../escape\"\n",
+        "[mocks]\ndir = \"/abs\"\n",
+        "[mocks]\nguest_port = 0\n",
+        "[mocks]\nguest_port = 70000\n",
+        "[mocks.services.\"Bad Name\"]\nupstream = \"https://example.com\"\n",
+        "[mocks.services.openai]\nupstream = \"ftp://example.com\"\n",
+        "[mocks.services.openai]\nextra = 1\n",
+        "[mocks.services.openai]\nupstream_headers = { a = 123 }\n",
+        "[mocks.services.openai]\nredact_headers = [123]\n",
+    ] {
+        let table: toml::Table = invalid.parse().unwrap();
+        assert!(
+            parse_mocks_config(Path::new("/proj"), &table).is_err(),
+            "{invalid}"
+        );
     }
 }

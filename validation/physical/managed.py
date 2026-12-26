@@ -1,10 +1,13 @@
-"""Run all three examples and runtime checks in Pinball-managed Linux guests."""
+"""Run all three examples, mock server, and runtime checks in Pinball-managed Linux guests."""
+import http.server
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +28,7 @@ def build_guest(payload, output, browser=None):
     subprocess.run(cmd, check=True)
 
 
-def run_cli(project, *args, code=0):
+def run_cli(project, *args, code=0, env=None):
     started = time.monotonic()
     cmd = [BIN]
     if "--" in args:
@@ -33,7 +36,7 @@ def run_cli(project, *args, code=0):
         cmd += [*args[:idx], "--root", project, *args[idx:]]
     else:
         cmd += [*args, "--root", project]
-    result = subprocess.run(cmd, text=True, capture_output=True)
+    result = subprocess.run(cmd, text=True, capture_output=True, env=os.environ | (env or {}))
     elapsed = time.monotonic() - started
     assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
     return elapsed, result.stdout + result.stderr
@@ -245,6 +248,175 @@ def check_banking(scratch):
     print("managed banking actor check passed", flush=True)
 
 
+def check_mocks(scratch):
+    project = scratch / "mocks"
+    project.mkdir()
+    (project / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
+    payload = project / "payload"
+    payload.mkdir()
+    (payload / "provision").write_text("#!/bin/sh\nset -eu\n")
+    (payload / "start").write_text("#!/bin/sh\nset -eu\nexec python3 /app/app.py\n")
+    (payload / "app.py").write_text("""
+import http.server, json, os, urllib.error, urllib.request
+
+MOCK_BASE = os.environ["PINBALL_MOCK_URL"].rstrip("/")
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args): pass
+    def _send(self, status, data):
+        raw = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        if self.path == "/health":
+            self._send(200, {"ok": True})
+        else:
+            self._send(404, {"error": "not found"})
+    def do_POST(self):
+        if self.path != "/call":
+            self._send(404, {"error": "not found"})
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length else b'{}'
+        req = urllib.request.Request(
+            MOCK_BASE + "/upstream/greet",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer guest-dummy"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self._send(200, {"upstream_status": resp.status, "upstream_body": json.loads(resp.read())})
+        except urllib.error.HTTPError as err:
+            self._send(200, {"upstream_status": err.code, "upstream_body": json.loads(err.read())})
+
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+""")
+    bundle = project / "app.tar"
+    pack_payload(sorted(payload.iterdir()), bundle)
+    build_guest(bundle, project / "guest", browser="none")
+
+    (project / "branches").mkdir()
+    (project / "semantics").mkdir()
+    (project / "tests").mkdir()
+    (project / "semantics/mock.toml").write_text("""
+[[operation]]
+id = "app-healthy"
+kind = "observation"
+phrase = "The mock app is healthy"
+read = { op = "http.read", path = "/health", result = "status" }
+compare = { equals = 200 }
+
+[[operation]]
+id = "stub-rate-limit"
+kind = "setup"
+phrase = "The upstream returns rate limited"
+steps = [{ op = "mock.stub", service = "upstream", path = "/greet", method = "POST", status = 429, body = { error = "rate_limited" }, once = true }]
+
+[[operation]]
+id = "call-upstream"
+kind = "action"
+phrase = "Call the upstream for {name}"
+params = { name = "quoted" }
+steps = [{ op = "http.request", path = "/call", method = "POST", body = { name = "{name}" }, status = 200 }]
+
+[[operation]]
+id = "upstream-called-once"
+kind = "observation"
+phrase = "The upstream was called once"
+read = { op = "mock.count", service = "upstream", method = "POST", path = "/greet" }
+compare = { equals = 1 }
+
+[[operation]]
+id = "upstream-received-name"
+kind = "observation"
+phrase = "The upstream received name {name}"
+params = { name = "quoted" }
+read = { op = "mock.request", service = "upstream", method = "POST", path = "/greet", part = "body", field = "/name" }
+compare = { equals = "{name}" }
+
+[[operation]]
+id = "upstream-returned-status"
+kind = "observation"
+phrase = "The upstream returned status {code}"
+params = { code = "integer" }
+read = { op = "mock.request", service = "upstream", method = "POST", path = "/greet", part = "status" }
+compare = { equals = "{code}" }
+""")
+    (project / "branches/ready.pinball").write_text('branch "Mock app ready"\nexpect The mock app is healthy\n')
+    (project / "tests/mock.pinball").write_text("""test "Recorded greeting"
+from "Mock app ready"
+do Call the upstream for "Pinball"
+expect
+  The upstream was called once
+  The upstream received name "Pinball"
+  The upstream returned status 200
+
+test "Handles upstream rate limit"
+from "Mock app ready"
+setup The upstream returns rate limited
+do Call the upstream for "Pinball"
+expect
+  The upstream was called once
+  The upstream received name "Pinball"
+  The upstream returned status 429
+""")
+
+    seen_auth = []
+
+    class DummyUpstream(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args): pass
+        def do_POST(self):
+            seen_auth.append(self.headers.get("Authorization"))
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length))
+            reply = json.dumps({"message": f"Hello {data['name']}"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DummyUpstream)
+    upstream_port = upstream.server_address[1]
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    (project / "pinball.toml").write_text(
+        '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\n'
+        'fingerprint_inputs = ["payload"]\ncache = "cache"\nmax_cache_gib = 12\nmax_concurrent = 2\n'
+        f'[mocks.services.upstream]\nupstream = "http://127.0.0.1:{upstream_port}"\n'
+        'upstream_headers = { "authorization" = "Bearer ${PINBALL_TEST_SECRET}" }\n'
+    )
+    try:
+        elapsed, out = run_cli(
+            project, "run", "tests/mock.pinball", "--test", "Recorded greeting", "--record", "--json",
+            env={"PINBALL_TEST_SECRET": "host-secret-token"},
+        )
+        rec = next(e for e in events(out) if e.get("type") == "test")
+        assert rec["status"] == "passed", rec
+        assert seen_auth == ["Bearer host-secret-token"], seen_auth
+        cassette = project / "mocks/cassettes/tests/mock/recorded-greeting.json"
+        assert cassette.is_file(), cassette
+        raw_cassette = cassette.read_text("utf-8")
+        assert "host-secret-token" not in raw_cassette, raw_cassette
+        assert json.loads(raw_cassette)["interactions"][0]["request"]["headers"]["authorization"] == "[REDACTED]"
+        print(f"managed mock record: {elapsed:.2f}s", flush=True)
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+    # Run both tests in parallel completely offline; parent branch snapshot must be reused.
+    elapsed, out = run_cli(project, "run", "tests/mock.pinball", "--json", "--", "--workers=2")
+    cases = [e for e in events(out) if e.get("type") == "test"]
+    assert len(cases) == 2 and all(c["status"] == "passed" for c in cases), cases
+    steps = [s["title"] for c in cases for s in c["steps"]]
+    assert sum(s.startswith("Create snapshot") for s in steps) == 0, steps
+    assert sum(s.startswith("Restore cached branch") for s in steps) == 2, steps
+    print(f"managed mock offline replay + parallel stub: {elapsed:.2f}s (restored=2, tests=2)", flush=True)
+
+
 def main():
     scratch_root = ROOT / ".pinball"
     scratch_root.mkdir(exist_ok=True)
@@ -253,7 +425,8 @@ def main():
         check_branching(scratch)
         check_tasks(scratch)
         check_banking(scratch)
-    print("All managed guest suites (branching, browserless tasks, banking SQLite) passed")
+        check_mocks(scratch)
+    print("All managed guest suites (branching, browserless tasks, banking SQLite, mocks) passed")
 
 
 if __name__ == "__main__":

@@ -57,7 +57,7 @@ busybox mkdir -p /data/profile /guest/browser-profile /guest/dev/shm
 busybox mount -o bind /data/profile /guest/browser-profile
 busybox mount -t tmpfs tmpfs /guest/dev/shm
 browser=$(busybox cat /guest/pinball/browser-command)
-busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./start' &
+busybox chroot /guest /bin/sh -c 'export PINBALL_MOCK_URL=http://10.0.2.100:9300; cd /app && exec /bin/sh ./start' &
 if [ -n "$browser" ]; then
     busybox chroot /guest python3 /pinball/cdp-relay.py &
     busybox chroot /guest "$browser" --headless --no-sandbox --disable-dev-shm-usage --disable-gpu \

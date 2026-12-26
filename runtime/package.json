@@ -21,6 +21,7 @@
     "index.ts",
     "LICENSE",
     "qemu.py",
+    "mock_server.py",
     "guest-adapter.py",
     "managed_guest.py",
     "managed"

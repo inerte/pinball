@@ -87,7 +87,8 @@ For a shared repository, place the tarball at a team-accessible location and
 use that location as the dependency in `package.json`. The `/tmp` path above
 is for a local trial.
 
-Follow the [language and integration guide](docs/guide.md).
+Follow the [language and integration guide](docs/guide.md) and the
+[mock server and cassette recording guide](docs/mocks.md).
 For coding agents, install [the Pinball skill](skills/pinball/SKILL.md)
 in the host's Codex or Claude Code skill directory. See
 [benchmark instructions and measurements](docs/performance.md).

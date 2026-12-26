@@ -19,11 +19,23 @@ and existing behavioral files before drafting scenarios.
    attempted mutation, verify both the user-facing result and the persisted
    outcome where appropriate.
 5. Run `pinball check`, use `pinball explain` to confirm bindings and
-   composition, and execute the targeted file with `pinball run`.
-6. On failure, inspect the expected and actual evidence and both source
-   locations. Check guest environment assumptions and reproduce the product
-   behavior through the declared interface. Keep assertion strength and semantic
-   coverage when fixing the underlying issue.
+   composition, and execute the targeted file or test with `pinball run`
+   (use `--test/-t FILTER` and `--device NAME` for single-test runs).
+6. Isolate external HTTP dependencies behind `[mocks.services.*]` in
+   `pinball.toml` and point the guest app at `PINBALL_MOCK_URL/<service>`
+   (default `http://10.0.2.100:9300/<service>`). Never place real API keys
+   inside the guest image or VM snapshots; declare host-only
+   `upstream_headers = { "authorization" = "Bearer ${API_KEY}" }` instead.
+   Record per-test cassettes with `pinball run <file> --test "<Name>" --device "<Device>" --record`,
+   verify live without overwriting via `--live`, and test synthetic failures
+   or call counts with `mock.stub`, `mock.reset`, `mock.count`, and
+   `mock.request` primitives in `semantics/*.toml`.
+7. On failure, inspect the expected and actual evidence and both source
+   locations. If `PINBALL_MOCK_MISS` is reported, re-run that targeted test
+   with `--record` (or add a `mock.stub` for synthetic error paths). Check
+   guest environment assumptions and reproduce the product behavior through
+   the declared interface. Keep assertion strength and semantic coverage when
+   fixing the underlying issue.
 
 Use synthetic data. Query the framework guide for adapter arguments,
 matrix rules, packaging, and optional diagnostics.

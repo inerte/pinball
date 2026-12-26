@@ -107,6 +107,7 @@ eventually consistent evidence. Omit it for a single read.
 | HTTP | `http.request` takes `path`, optional `method`, `headers`, JSON `body`, and expected `status` (default 200). `http.read` allows GET or HEAD with optional `result = "status"` or `"text"`, or JSON `field` as a JSON Pointer. Browser scenarios share cookies with the page. |
 | SQLite | `sqlite.exec` is a setup primitive. `sqlite.read` returns one scalar by default, or rows with `result = "rows"`. Both take `sql`, optional positional `args`, and optional `path` relative to the guest adapter workspace. The default is `app.sqlite`. |
 | Filesystem | `fs.exists`, `fs.text`, `fs.size`, and `fs.modified` take a guest-adapter-workspace-relative `path`. Modification time is in milliseconds. |
+| Mocks | `mock.stub` and `mock.reset` configure the per-VM host mock server in `setup`/`action`. `mock.count` and `mock.request` inspect recorded requests in `observation`. See [mock servers and cassette recording](mocks.md). |
 
 A browser locator uses one of `role` with optional accessible `name`,
 `label`, `text`, `testid`, or `css`. Any can be nested under a `scope`
@@ -132,8 +133,11 @@ semantics on the server. Guest images are trusted application code.
 Use `pinball vocabulary <query>` and `pinball vocabulary --used-by <id>`
 to find reuse and review the impact of a definition change. Use
 `pinball check` to find compiler errors and `pinball explain <file>` to
-inspect resolved operation IDs and evidence sources. Validate affected tests
-with `pinball run tests/ --affected <id>`.
+inspect resolved operation IDs and evidence sources. Filter scenarios with
+`--test/-t FILTER`, narrow devices with `--device NAME`, or validate affected
+tests with `pinball run tests/ --affected <id>`. Use `--record` (or
+`--record-all`) to capture per-test mock cassettes and `--live` to verify
+against configured upstreams without modifying cassettes.
 
 At runtime the reporter includes the behavioral and TOML locations and the
 observed values. `--json` emits JSON lines for test events. Playwright
