@@ -88,7 +88,7 @@ import managed_guest
 from qemu import host_platform
 
 darwin_qemu = host_platform("Darwin", "arm64")
-assert darwin_qemu["qemu_bin"] == "qemu-system-aarch64" and darwin_qemu["clone_cmd"] == ["cp", "-c"]
+assert darwin_qemu["qemu_bin"] == "qemu-system-aarch64" and "hvf" in darwin_qemu["machine_args"]
 assert host_platform("Darwin", "aarch64") == darwin_qemu
 linux_qemu = host_platform("Linux", "x86_64")
 assert linux_qemu["qemu_bin"] == "qemu-system-x86_64" and "kvm" in linux_qemu["machine_args"]
@@ -110,3 +110,24 @@ for fn in (host_platform, managed_guest.host_profile):
 
 assert str(managed_guest.default_cache("Darwin")).endswith("Library/Caches/pinball/managed-linux")
 assert str(managed_guest.default_cache("Linux")).endswith("pinball/managed-linux")
+
+from qemu import SNAPSHOT_FORMAT
+
+with tempfile.TemporaryDirectory() as temporary:
+    cache = Path(temporary)
+    ext_key = "c" * 64
+    ext_artifact = cache / ext_key
+    ext_artifact.mkdir()
+    ext_disk = ext_artifact / "disk.qcow2"
+    ext_vmstate = ext_artifact / "vmstate.bin"
+    ext_disk.write_bytes(b"overlay")
+    ext_vmstate.write_bytes(b"x" * 4096)
+    (ext_artifact / "metadata.json").write_text(json.dumps({
+        "key": ext_key, "name": "External", "format": SNAPSHOT_FORMAT,
+    }))
+    ext_config = {"cache": temporary, "max_cache_gib": 1}
+    with patch("qemu.vm_state_bytes", side_effect=AssertionError("External snapshots must read vmstate.bin size directly")):
+        ext_item, = manage(ext_config, "list", "")
+    expected_bytes = ext_disk.stat().st_blocks * 512 + ext_vmstate.stat().st_blocks * 512
+    assert ext_item["allocated_bytes"] == expected_bytes and ext_item["accounted_bytes"] == expected_bytes
+    assert ext_item["vm_state_bytes"] == 4096

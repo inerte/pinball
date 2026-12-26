@@ -49,20 +49,23 @@ required no framework changes.
 Branch declarations compile into a provider-independent dependency graph and
 IR v2. Replay executes the required chain inside an isolated fixture. On
 Apple Silicon (HVF) and Linux x86_64 (KVM), QEMU restores the deepest usable
-ancestor into a private QCOW2 copy and connects Playwright to the Chromium page
-already in the guest.
+ancestor using an external snapshot: a thin QCOW2 overlay backed by the
+snapshot's `disk.qcow2` plus an immutable `vmstate.bin` migration stream
+loaded via QMP `migrate-incoming`, then connects Playwright to the Chromium
+page already in the guest. Child snapshots rebase their overlay onto the base
+disk before publication so every snapshot remains independent of its parent.
 
 QEMU 11.2 with HVF passed a Linux ARM64 experiment covering concurrent
 restores, conflicting RAM and disk writes, a child snapshot, and Chromium
 heap continuity after terminating the original VM. Linux x86_64 uses the same
-managed guest, QMP snapshot, and CDP reconnection flow under KVM (`q35`,
-`virtio-*-pci`, `console=ttyS0`). Native Apple
-Virtualization and Tart impose a saved machine identifier that Apple
-documents as unsafe to reuse across running VMs. Firecracker needs Linux
-KVM, and Docker's CRIU integration checkpoints Linux containers with
-additional constraints around processes and network state. APFS cloning (or
-`cp --reflink=auto --sparse=always` on Linux) provides writable disk copies
-and QEMU captures memory and device state.
+managed guest, external snapshot, and CDP reconnection flow under KVM (`q35`,
+`virtio-*-pci`, `console=ttyS0`). Native Apple Virtualization and Tart impose
+a saved machine identifier that Apple documents as unsafe to reuse across
+running VMs. Firecracker needs Linux KVM, and Docker's CRIU integration
+checkpoints Linux containers with additional constraints around processes and
+network state. QCOW2 backing-file overlays provide instant writable disk
+copies without requiring filesystem reflinks, and QEMU `migrate` captures
+memory and device state into a separate immutable file.
 QEMU is a separately installed GPL-licensed executable.
 
 See [QEMU snapshots](https://www.qemu.org/docs/master/system/images.html),

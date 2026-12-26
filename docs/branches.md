@@ -199,12 +199,16 @@ components. Expired, corrupt, and incompatible artifacts are rebuilt from
 a usable ancestor. A failed branch assertion records a failure for the
 current invocation and blocks its descendants. Other branches can continue.
 
-Cache list and inspect entries include counted image bytes
-(accounted_bytes) and the VM state size reported inside QCOW2
-(vm_state_bytes). The VM state is already part of the image. Use cache stats
-for total accounted usage, quota, remaining quota, and actual free space on
-the cache filesystem. Older entries are inspected in place when possible.
-A null VM state size means it could not be obtained.
+Cache list and inspect entries include counted snapshot bytes
+(accounted_bytes) across the thin QCOW2 overlay (`disk.qcow2`) and the
+immutable VM memory migration file (`vmstate.bin`), plus `vm_state_bytes`.
+Each child snapshot is rebased back onto the immutable base disk before
+publication, so deleting a parent never invalidates its descendants. Because
+disposable clones use QCOW2 backing-file overlays rather than copying the base
+disk or memory file, cloning stays fast even on filesystems without reflinks
+(such as ext4). Use cache stats for total accounted usage, quota, remaining
+quota, and actual free space on the cache filesystem. A null VM state size
+means it could not be obtained.
 
 Before building a missing branch, Pinball can estimate its size from a
 previous snapshot of that branch or a compatible parent. An estimate is

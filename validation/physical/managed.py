@@ -5,8 +5,27 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_suite(project, label):
+    started = time.monotonic()
+    result = subprocess.run(
+        [ROOT / "target/debug/pinball", "run", "--root", project, "--json", "--", "--workers=2"],
+        text=True, capture_output=True,
+    )
+    elapsed = time.monotonic() - started
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+    cases = [event for event in map(json.loads, result.stdout.splitlines()) if event.get("type") == "test"]
+    assert len(cases) == 6 and all(case["status"] == "passed" for case in cases), cases
+    steps = [step["title"] for case in cases for step in case["steps"]]
+    created = sum(step.startswith("Create snapshot") for step in steps)
+    restored = sum(step.startswith("Restore cached branch") for step in steps)
+    print(f"managed {label}: {elapsed:.2f}s (created={created}, restored={restored}, tests={len(cases)})", flush=True)
+    return created, restored, elapsed
 
 
 def main():
@@ -38,19 +57,13 @@ def main():
             '[environment]\nprovider = "qemu"\n'
             '[matrix]\ndevice = ["Desktop Chrome"]\n'
             '[environment.qemu]\nmanaged_image = "guest"\nready_path = "/health"\n'
-            'fingerprint_inputs = ["payload"]\n'
+            'fingerprint_inputs = ["payload"]\ncache = "cache"\nmax_cache_gib = 12\n'
         )
-        result = subprocess.run(
-            [ROOT / "target/debug/pinball", "run", "tests/chat.pinball", "--root", project,
-             "--no-cache", "--json"],
-            text=True, capture_output=True,
-        )
-        if result.returncode:
-            raise AssertionError(result.stdout + result.stderr)
-        cases = [event for event in map(json.loads, result.stdout.splitlines()) if event.get("type") == "test"]
-        assert len(cases) == 1 and cases[0]["status"] == "passed", cases
-        assert any(step["title"].startswith("Create snapshot") for step in cases[0]["steps"]), cases
-        print("Managed branching example passed with a real QEMU snapshot")
+        created, _, _ = run_suite(project, "cold")
+        assert created == 4, f"Expected 4 snapshots created on cold run, got {created}"
+        created, restored, _ = run_suite(project, "warm")
+        assert created == 0 and restored == 6, f"Expected 0 created / 6 restored on warm run, got {created}/{restored}"
+        print("Managed branching example passed cold and warm runs with external QEMU snapshots")
 
 
 if __name__ == "__main__":
