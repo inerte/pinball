@@ -131,3 +131,12 @@ with tempfile.TemporaryDirectory() as temporary:
     expected_bytes = ext_disk.stat().st_blocks * 512 + ext_vmstate.stat().st_blocks * 512
     assert ext_item["allocated_bytes"] == expected_bytes and ext_item["accounted_bytes"] == expected_bytes
     assert ext_item["vm_state_bytes"] == 4096
+
+    ver_worker = Worker.__new__(Worker)
+    ver_worker.run_id = temporary
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")
+    ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef")
+    assert ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "cafebabe")
+    ext_vmstate.write_bytes(b"y" * 8192)
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")

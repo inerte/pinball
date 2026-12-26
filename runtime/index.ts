@@ -393,7 +393,7 @@ export async function physicalBranches(branches: BranchStep[], leaf: (ctx: Conte
       } catch (cause) {
         error = cause;
         await closeBrowser();
-        await new Promise(resolve => setTimeout(resolve, 150));
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
     }
     const exit = await request('guest-exit').catch(() => null);

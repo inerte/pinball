@@ -339,6 +339,26 @@ class Worker:
     def failure_path(self, key):
         return Path(self.run_id) / f"failed-{key}"
 
+    def verification_path(self, key):
+        return Path(self.run_id) / f"verified-{key}"
+
+    def vmstate_fingerprint(self, path):
+        info = path.stat()
+        return {"ino": info.st_ino, "mtime_ns": info.st_mtime_ns, "size": info.st_size}
+
+    def mark_verified(self, key, vmstate, expected_sha256):
+        marker = self.verification_path(key)
+        temp = marker.with_suffix(f".{os.getpid()}.tmp")
+        temp.write_text(json.dumps({"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}))
+        temp.replace(marker)
+
+    def is_verified(self, key, vmstate, expected_sha256):
+        try:
+            recorded = json.loads(self.verification_path(key).read_text())
+        except (OSError, ValueError):
+            return False
+        return recorded == {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
+
     def reserve_slot(self):
         if self.slot is not None:
             return
@@ -383,14 +403,19 @@ class Worker:
                 backing = artifact / "disk.qcow2"
                 vmstate = artifact / "vmstate.bin"
                 metadata = json.loads((artifact / "metadata.json").read_text())
+                expected_vmstate = metadata.get("vmstate_sha256")
                 if (
                     metadata.get("key") != key
                     or metadata.get("format") != SNAPSHOT_FORMAT
                     or metadata.get("sha256") != digest(backing)
                     or not vmstate.is_file()
-                    or metadata.get("vmstate_sha256") != digest(vmstate)
+                    or not expected_vmstate
                 ):
                     raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                if not self.is_verified(key, vmstate, expected_vmstate):
+                    if expected_vmstate != digest(vmstate):
+                        raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                    self.mark_verified(key, vmstate, expected_vmstate)
             image = guest.enter_context(leased_directory(self.cache, "guest-")) / "disk.qcow2"
             create_overlay(backing, image)
             control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
@@ -462,6 +487,7 @@ class Worker:
                 with (self.cache / "quota.lock").open("a") as quota:
                     fcntl.flock(quota, fcntl.LOCK_EX)
                     self.publish(artifact, pending, metadata)
+                    self.mark_verified(key, artifact / "vmstate.bin", metadata["vmstate_sha256"])
         finally:
             self.stop()
 
