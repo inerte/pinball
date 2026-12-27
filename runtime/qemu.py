@@ -284,6 +284,7 @@ class Worker:
         self.serial_path = None
         self.failed_serial = ""
         self.locks = {}
+        self.lock_modes = {}
         self.entries = {}
         self.booted_key = None
         self.active_lock = None
@@ -318,44 +319,151 @@ class Worker:
             self.active_lock = None
         self.booted_key = None
 
+    def validate_key(self, key):
+        if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+            raise ValueError("Invalid cache key")
+
+    def is_cached_artifact(self, key):
+        artifact = self.cache / key
+        try:
+            metadata = json.loads((artifact / "metadata.json").read_text())
+            return (
+                metadata.get("key") == key
+                and metadata.get("format") == SNAPSHOT_FORMAT
+                and (artifact / "disk.qcow2").is_file()
+                and (artifact / "vmstate.bin").is_file()
+            )
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def release_lock(self, key):
+        handle = self.locks.pop(key, None)
+        self.lock_modes.pop(key, None)
+        if handle is not None:
+            try:
+                if not handle.closed:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                    handle.close()
+            except (OSError, ValueError):
+                pass
+
+    def acquire_lock(self, key, name, exclusive):
+        target_mode = "ex" if exclusive else "sh"
+        current_mode = self.lock_modes.get(key)
+        if current_mode == target_mode:
+            return
+        if current_mode == "ex" and not exclusive:
+            fcntl.flock(self.locks[key], fcntl.LOCK_SH)
+            self.lock_modes[key] = "sh"
+            return
+        if current_mode == "sh" and exclusive:
+            held_keys = list(self.locks.keys())
+            index = held_keys.index(key)
+            for held_key in reversed(held_keys[index:]):
+                self.release_lock(held_key)
+        lock = (self.cache / (key + ".lock")).open("a")
+        flag = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        deadline = time.monotonic() + self.config["timeout_seconds"]
+        while True:
+            try:
+                fcntl.flock(lock, flag | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    lock.close()
+                    raise TimeoutError(f"Waiting for snapshot lock timed out for {name}")
+                time.sleep(.05)
+        self.locks[key] = lock
+        self.lock_modes[key] = target_mode
+
     def lookup(self, entries):
-        # Acquire locks in ancestor order. Every descendant depends on its root.
+        # Acquire shared locks in ancestor order on cached snapshots only.
+        # Missing branches are released here and locked exclusively only while built.
+        hits, failed = [], None
         for item in entries:
             key = item["key"]
-            if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
-                raise ValueError("Invalid cache key")
-            lock = (self.cache / (key + ".lock")).open("a")
-            deadline = time.monotonic() + self.config["timeout_seconds"]
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        lock.close()
-                        raise TimeoutError(f"Waiting for snapshot lock timed out for {item['name']}")
-                    time.sleep(.05)
-            self.locks[key] = lock
+            self.validate_key(key)
             self.entries[key] = item
-
-        hits, failed = [], None
-        for key in self.entries:
+            self.acquire_lock(key, item["name"], exclusive=False)
             if self.failure_path(key).is_file():
                 failed = self.failure_path(key).read_text()
+                self.release_lock(key)
                 break
-            artifact = self.cache / key
-            try:
-                metadata = json.loads((artifact / "metadata.json").read_text())
-                if (
-                    metadata.get("key") == key
-                    and metadata.get("format") == SNAPSHOT_FORMAT
-                    and (artifact / "disk.qcow2").is_file()
-                    and (artifact / "vmstate.bin").is_file()
-                ):
-                    hits.append(key)
-            except (OSError, ValueError, KeyError):
-                pass
+            if self.is_cached_artifact(key):
+                hits.append(key)
+            else:
+                self.release_lock(key)
         return {"hits": hits, "failure": failed}
+
+    def lock_build(self, entry):
+        key = entry["key"]
+        name = entry["name"]
+        invalidated = bool(entry.get("invalidated", False))
+        self.validate_key(key)
+        self.entries[key] = entry
+        if invalidated:
+            self.acquire_lock(key, name, exclusive=True)
+            if self.failure_path(key).is_file():
+                failure = self.failure_path(key).read_text()
+                self.release_lock(key)
+                return {"status": "failed", "failure": failure}
+            return {"status": "build"}
+        if self.lock_modes.get(key) == "ex":
+            if self.failure_path(key).is_file():
+                failure = self.failure_path(key).read_text()
+                self.release_lock(key)
+                return {"status": "failed", "failure": failure}
+            if self.is_cached_artifact(key):
+                self.acquire_lock(key, name, exclusive=False)
+                return {"status": "hit"}
+            return {"status": "build"}
+        if self.lock_modes.get(key) == "sh":
+            if self.failure_path(key).is_file():
+                failure = self.failure_path(key).read_text()
+                self.release_lock(key)
+                return {"status": "failed", "failure": failure}
+            if self.is_cached_artifact(key):
+                return {"status": "hit"}
+            held_keys = list(self.locks.keys())
+            index = held_keys.index(key)
+            for held_key in reversed(held_keys[index:]):
+                self.release_lock(held_key)
+        lock = (self.cache / (key + ".lock")).open("a")
+        deadline = time.monotonic() + self.config["timeout_seconds"]
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                if self.failure_path(key).is_file():
+                    failure = self.failure_path(key).read_text()
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    lock.close()
+                    return {"status": "failed", "failure": failure}
+                if self.is_cached_artifact(key):
+                    self.locks[key] = lock
+                    self.lock_modes[key] = "sh"
+                    return {"status": "hit"}
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    lock.close()
+                    raise TimeoutError(f"Waiting for snapshot lock timed out for {name}")
+                time.sleep(.05)
+        self.locks[key] = lock
+        self.lock_modes[key] = "ex"
+        if self.failure_path(key).is_file():
+            failure = self.failure_path(key).read_text()
+            self.release_lock(key)
+            return {"status": "failed", "failure": failure}
+        if self.is_cached_artifact(key):
+            self.acquire_lock(key, name, exclusive=False)
+            return {"status": "hit"}
+        return {"status": "build"}
 
     def failure_path(self, key):
         return Path(self.run_id) / f"failed-{key}"
@@ -492,8 +600,8 @@ class Worker:
         }
 
     def save(self, key):
-        if key not in self.locks or self.guest is None:
-            raise ValueError("Snapshot creation requires its lock and an active guest")
+        if self.lock_modes.get(key) != "ex" or self.guest is None:
+            raise ValueError("Snapshot creation requires its exclusive lock and an active guest")
         self.validate_space()
         metadata = dict(self.entries[key])
         metadata["format"] = SNAPSHOT_FORMAT
@@ -520,6 +628,7 @@ class Worker:
                     fcntl.flock(quota, fcntl.LOCK_EX)
                     self.publish(artifact, pending, metadata)
                     self.mark_verified(key, artifact / "vmstate.bin", metadata["vmstate_sha256"])
+                self.acquire_lock(key, metadata["name"], exclusive=False)
         finally:
             self.stop()
 
@@ -551,12 +660,14 @@ class Worker:
     def unlock(self):
         for key, handle in self.locks.items():
             if key == self.booted_key and self.guest is not None:
-                fcntl.flock(handle, fcntl.LOCK_SH)
+                if self.lock_modes.get(key) != "sh":
+                    fcntl.flock(handle, fcntl.LOCK_SH)
                 self.active_lock = handle
             else:
                 fcntl.flock(handle, fcntl.LOCK_UN)
                 handle.close()
         self.locks.clear()
+        self.lock_modes.clear()
 
 
 class directory_handle:
@@ -706,6 +817,8 @@ def main(config):
                 result = None
                 if command == "lookup":
                     result = worker.lookup(message["entries"])
+                elif command == "lock_build":
+                    result = worker.lock_build(message["entry"])
                 elif command == "estimate":
                     result = worker.estimate(message["key"])
                 elif command == "boot":

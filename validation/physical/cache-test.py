@@ -140,3 +140,96 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not ver_worker.is_verified(ext_key, ext_vmstate, "cafebabe")
     ext_vmstate.write_bytes(b"y" * 8192)
     assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")
+
+# Verify shared ancestor locking, sibling parallelism, build coalescing, and invalidation upgrade.
+import threading
+
+def make_worker(cache_dir, run_dir):
+    w = Worker.__new__(Worker)
+    w.cache = Path(cache_dir)
+    w.run_id = str(run_dir)
+    w.config = {"cache": str(cache_dir), "timeout_seconds": 5, "max_cache_gib": 1}
+    w.locks = {}
+    w.lock_modes = {}
+    w.entries = {}
+    w.guest = None
+    w.booted_key = None
+    w.active_lock = None
+    return w
+
+def write_snapshot(cache_dir, key, name):
+    artifact = Path(cache_dir) / key
+    artifact.mkdir(parents=True, exist_ok=True)
+    (artifact / "disk.qcow2").write_bytes(b"disk")
+    (artifact / "vmstate.bin").write_bytes(b"vmstate")
+    (artifact / "metadata.json").write_text(json.dumps({
+        "key": key, "name": name, "format": SNAPSHOT_FORMAT,
+    }))
+
+with tempfile.TemporaryDirectory() as temporary:
+    cache = Path(temporary) / "cache"
+    cache.mkdir(mode=0o700)
+    run_dir = Path(temporary) / "run"
+    run_dir.mkdir()
+    root_key = "1" * 64
+    child_a_key = "2" * 64
+    child_b_key = "3" * 64
+    write_snapshot(cache, root_key, "Root")
+
+    w1 = make_worker(cache, run_dir)
+    w2 = make_worker(cache, run_dir)
+    try:
+        root_entry = {"key": root_key, "name": "Root"}
+        child_a = {"key": child_a_key, "name": "Child A"}
+        child_b = {"key": child_b_key, "name": "Child B"}
+
+        # 1. Both workers hold LOCK_SH(root) concurrently and lock sibling missing children independently.
+        assert w1.lookup([root_entry, child_a]) == {"hits": [root_key], "failure": None}
+        assert w2.lookup([root_entry, child_b]) == {"hits": [root_key], "failure": None}
+        assert w1.lock_modes == {root_key: "sh"}
+        assert w2.lock_modes == {root_key: "sh"}
+        assert w1.lock_build(child_a) == {"status": "build"}
+        assert w2.lock_build(child_b) == {"status": "build"}
+        assert w1.lock_modes == {root_key: "sh", child_a_key: "ex"}
+        assert w2.lock_modes == {root_key: "sh", child_b_key: "ex"}
+
+        # 2. While root is held with LOCK_SH, cache clear leaves root intact in active.
+        cleared = manage({"cache": str(cache), "max_cache_gib": 1}, "clear", "")
+        assert cleared["active"] == [root_key] and (cache / root_key).is_dir()
+
+        # 3a. Publishing childA and downgrading to LOCK_SH wakes a waiting lookup() with childA as a hit.
+        w2.unlock()
+        result = {}
+        waiter = threading.Thread(target=lambda: result.setdefault("lookup", w2.lookup([root_entry, child_a])))
+        waiter.start()
+        time.sleep(0.1)
+        assert waiter.is_alive()
+        write_snapshot(cache, child_a_key, "Child A")
+        w1.acquire_lock(child_a_key, "Child A", exclusive=False)
+        waiter.join(timeout=3)
+        assert not waiter.is_alive()
+        assert result["lookup"] == {"hits": [root_key, child_a_key], "failure": None}
+        assert w2.lock_modes == {root_key: "sh", child_a_key: "sh"}
+
+        # 3b. When w2 enters lock_build() while w1 holds LOCK_EX, downgrading wakes w2 with status="hit".
+        w1.unlock()
+        w2.unlock()
+        assert w1.lock_build({**child_a, "invalidated": True}) == {"status": "build"}
+        build_result = {}
+        waiter = threading.Thread(target=lambda: build_result.setdefault("lock", w2.lock_build(child_a)))
+        waiter.start()
+        time.sleep(0.1)
+        assert waiter.is_alive()
+        w1.acquire_lock(child_a_key, "Child A", exclusive=False)
+        waiter.join(timeout=3)
+        assert not waiter.is_alive()
+        assert build_result["lock"] == {"status": "hit"}
+        assert w2.lock_modes[child_a_key] == "sh"
+
+        # 4. lock_build(invalidated=True) safely releases LOCK_SH and acquires LOCK_EX to rebuild.
+        w1.unlock()
+        assert w2.lock_build({**child_a, "invalidated": True}) == {"status": "build"}
+        assert w2.lock_modes == {child_a_key: "ex"}
+    finally:
+        w1.unlock()
+        w2.unlock()

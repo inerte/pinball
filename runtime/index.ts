@@ -507,6 +507,7 @@ export async function physicalBranches(
     }
     let ctx: Context | undefined;
     let start = -1;
+    const invalidated = new Set<string>();
     for (let i = entries.length - 1; i >= 0; i--) {
       if (!lookup.hits.includes(entries[i].key)) continue;
       try {
@@ -521,10 +522,43 @@ export async function physicalBranches(
         start = i;
         break;
       } catch {
+        invalidated.add(entries[i].key);
         await test.step('Invalidated cached branch ' + entries[i].name, async () => {});
       }
     }
     for (let i = start + 1; i < branches.length; i++) {
+      let lockState = await request('lock_build', {
+        entry: { ...entries[i], invalidated: invalidated.has(entries[i].key) },
+      });
+      if (lockState.status === 'failed') {
+        test.info().annotations.push({ type: 'pinball-blocked', description: lockState.failure });
+        test.skip(true, 'Blocked by failed branch ' + lockState.failure);
+        return;
+      }
+      if (lockState.status === 'hit') {
+        try {
+          const started = performance.now();
+          ctx = await reconnect(entries[i].key);
+          await test.step('Restore cached branch ' + entries[i].name, async () => {
+            await test.info().attach('restore timing', {
+              body: JSON.stringify({ duration_ms: performance.now() - started }),
+              contentType: 'application/json',
+            });
+          });
+          continue;
+        } catch {
+          ctx = undefined;
+          await test.step('Invalidated cached branch ' + entries[i].name, async () => {});
+          lockState = await request('lock_build', {
+            entry: { ...entries[i], invalidated: true },
+          });
+          if (lockState.status === 'failed') {
+            test.info().annotations.push({ type: 'pinball-blocked', description: lockState.failure });
+            test.skip(true, 'Blocked by failed branch ' + lockState.failure);
+            return;
+          }
+        }
+      }
       const estimate = await request('estimate', { key: entries[i].key });
       if (estimate.estimated_bytes !== null) {
         const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(2) + ' GiB';
@@ -536,7 +570,7 @@ export async function physicalBranches(
           + ' based on ' + estimate.basis + ', ' + gib(estimate.remaining_quota_bytes) + ' available (advisory)'
         ), async () => {});
       }
-      ctx ??= await reconnect(null);
+      ctx ??= await reconnect(i > 0 ? entries[i - 1].key : null);
       try {
         const active = ctx;
         await test.step('Create snapshot ' + branches[i].name, async () => {
