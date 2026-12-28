@@ -295,13 +295,76 @@ fn cassette_paths(
     result
 }
 
+fn format_source(source: &Value) -> String {
+    match (
+        source["file"].as_str(),
+        source["line"].as_u64(),
+        source["column"].as_u64(),
+    ) {
+        (Some(file), Some(line), Some(column)) => format!("{file}:{line}:{column}"),
+        _ => "?".to_owned(),
+    }
+}
+
+fn collect_upload_paths(
+    root: &Path,
+    node: &Value,
+    uploads: &mut std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    if node["primitive"]["op"].as_str() == Some("browser.upload") {
+        let source = format_source(&node["origin"]);
+        let path = node["primitive"]["path"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .with_context(|| format!("{source}: browser.upload path must be a nonempty string"))?;
+        if Path::new(path).is_absolute() {
+            bail!("{source}: browser.upload path must be relative to project root: {path}");
+        }
+        let resolved = fs::canonicalize(root.join(path))
+            .with_context(|| format!("{source}: browser.upload file not found: {path}"))?;
+        if !resolved.starts_with(root) {
+            bail!("{source}: browser.upload path escapes project root: {path}");
+        }
+        if !resolved.is_file() {
+            bail!("{source}: browser.upload path must be a regular file: {path}");
+        }
+        let bytes = fs::read(&resolved)
+            .with_context(|| format!("{source}: failed to read browser.upload file: {path}"))?;
+        uploads.insert(
+            path.to_owned(),
+            format!("{}:{:016x}", bytes.len(), fnv1a_64(&bytes)),
+        );
+    }
+    for child in nested(node) {
+        collect_upload_paths(root, child, uploads)?;
+    }
+    Ok(())
+}
+
+fn validate_upload_paths(
+    root: &Path,
+    groups: &Value,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut uploads = std::collections::BTreeMap::new();
+    collect_upload_paths(root, groups, &mut uploads)?;
+    Ok(uploads)
+}
+
 fn branch_definition(
+    root: &Path,
     declaration: &language::Scenario,
     vocab: &semantics::Vocabulary,
     cassette: &str,
 ) -> Result<Value> {
     let groups = resolve_groups(declaration, vocab)?;
-    let signature = vocab.execution_signature(&groups).to_string();
+    let uploads = validate_upload_paths(root, &groups)?;
+    let mut sig = vocab.execution_signature(&groups);
+    if !uploads.is_empty() {
+        sig.as_object_mut()
+            .expect("execution signature is an object")
+            .insert("uploads".into(), json!(uploads));
+    }
+    let signature = sig.to_string();
     Ok(json!({
         "signature": signature,
         "name": declaration.name, "source": declaration.source,
@@ -378,7 +441,7 @@ fn compile(
                 .unwrap_or("");
             branch_ir.insert(
                 declaration.name.clone(),
-                branch_definition(declaration, vocab, cassette)?,
+                branch_definition(root, declaration, vocab, cassette)?,
             );
         }
     }
@@ -416,6 +479,7 @@ fn compile(
     for scenario in selected_tests {
         let ancestors = branch_ancestors(scenario, &branches)?;
         let groups = resolve_groups(scenario, vocab)?;
+        validate_upload_paths(root, &groups)?;
         let mut uses_browser = browser(&groups);
         let mut is_affected = affected.is_none_or(|id| contains(&groups, id));
         let matrix = effective_matrix(ancestors.iter().copied().chain(std::iter::once(scenario)))?;
@@ -431,7 +495,7 @@ fn compile(
                     .unwrap_or("");
                 branch_ir.insert(
                     declaration.name.clone(),
-                    branch_definition(declaration, vocab, cassette)?,
+                    branch_definition(root, declaration, vocab, cassette)?,
                 );
             }
             let resolved = &branch_ir[&declaration.name]["groups"];

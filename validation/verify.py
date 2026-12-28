@@ -413,4 +413,65 @@ steps = [{ op = "browser.goto", path = "/" }]
         upstream.shutdown()
         upstream.server_close()
 
+    # browser.upload compile-time validation & branch signature invalidation.
+    upload_proj = scratch / "upload-proj"
+    shutil.copytree(branching, upload_proj, ignore=shutil.ignore_patterns(".pinball", ".behavior", "node_modules"))
+    fixtures = upload_proj / "fixtures"
+    fixtures.mkdir()
+    sample = fixtures / "sample.png"
+    sample.write_bytes(b"\x89PNG\r\n\x1a\nsample-v1")
+    outside = scratch / "outside.png"
+    outside.write_bytes(b"outside")
+    (upload_proj / "semantics/upload.toml").write_text("""
+[[operation]]
+id = "upload-file"
+kind = "action"
+phrase = "I upload the file {path}"
+params = { path = "quoted" }
+steps = [{ op = "browser.upload", locator = { css = "input[type=\\"file\\"]" }, path = "{path}" }]
+""")
+    (upload_proj / "branches/upload.pinball").write_text(
+        'branch "File uploaded"\nfrom "Memory created"\ndo I upload the file "fixtures/sample.png"\n'
+    )
+    (upload_proj / "tests/upload.pinball").write_text(
+        'test "Upload ok"\nfrom "File uploaded"\nexpect The saved memory is "Original memory"\n'
+    )
+    assert "Validated" in run(upload_proj, "check")
+    run(upload_proj, "compile")
+    ir_v1 = json.loads((upload_proj / ".pinball/compiled/pinball-ir.json").read_text())
+    sig_v1 = ir_v1["branches"]["File uploaded"]["signature"]
+    assert "fixtures/sample.png" in sig_v1, sig_v1
+
+    sample.write_bytes(b"\x89PNG\r\n\x1a\nsample-v2-changed")
+    run(upload_proj, "compile")
+    ir_v2 = json.loads((upload_proj / ".pinball/compiled/pinball-ir.json").read_text())
+    sig_v2 = ir_v2["branches"]["File uploaded"]["signature"]
+    assert sig_v1 != sig_v2, (sig_v1, sig_v2)
+
+    (upload_proj / "tests/upload-missing.pinball").write_text(
+        'test "Missing upload"\nfrom "Memory created"\ndo I upload the file "fixtures/missing.png"\n'
+    )
+    assert "browser.upload file not found" in run(upload_proj, "check", "tests/upload-missing.pinball", code=2)
+
+    (upload_proj / "tests/upload-escape.pinball").write_text(
+        'test "Escaping upload"\nfrom "Memory created"\ndo I upload the file "../outside.png"\n'
+    )
+    assert "escapes project root" in run(upload_proj, "check", "tests/upload-escape.pinball", code=2)
+
+    (upload_proj / "tests/upload-abs.pinball").write_text(
+        f'test "Absolute upload"\nfrom "Memory created"\ndo I upload the file {json.dumps(str(outside))}\n'
+    )
+    assert "must be relative" in run(upload_proj, "check", "tests/upload-abs.pinball", code=2)
+
+    bad_setup = upload_proj / "semantics/upload-setup.toml"
+    bad_setup.write_text("""
+[[operation]]
+id = "upload-in-setup"
+kind = "setup"
+phrase = "Upload during setup"
+steps = [{ op = "browser.upload", locator = { css = "input[type=\\"file\\"]" }, path = "fixtures/sample.png" }]
+""")
+    assert "capability violation" in run(upload_proj, "check", code=2)
+    bad_setup.unlink()
+
 print("Validated examples, snapshot-only configs, CLI selection, mock server, compiler rejections, cache pruning, and external package adoption.")

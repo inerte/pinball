@@ -68,7 +68,7 @@ def check_branching(scratch):
         "return send(200, '<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Memory</title><h1>' + (account.onboarded ? 'Memory' : 'Onboarding') + '</h1>'",
     ).replace(
         '<p data-testid="memory">',
-        '<p data-testid="viewport-width"></p><script>document.querySelector(\\\'[data-testid="viewport-width"]\\\').textContent = String(window.innerWidth);</script><p data-testid="memory">',
+        '<p data-testid="viewport-width"></p><input type="file" data-testid="file-upload" style="display:none"><p data-testid="uploaded-file"></p><script>document.querySelector(\\\'[data-testid="viewport-width"]\\\').textContent = String(window.innerWidth);document.querySelector(\\\'[data-testid="file-upload"]\\\').addEventListener(\\\'change\\\', (e) => { const f = e.target.files[0]; document.querySelector(\\\'[data-testid="uploaded-file"]\\\').textContent = f ? f.name + ":" + f.type + ":" + f.size : ""; });</script><p data-testid="memory">',
     )
     (payload / "app.mjs").write_text(app_text)
     bundle = project / "app.tar"
@@ -96,7 +96,12 @@ def check_branching(scratch):
     assert sum(s.startswith("Restore cached branch") for s in steps) == 6
     print(f"managed branching warm: {elapsed:.2f}s (restored=6, tests={len(cases)})", flush=True)
 
-    # Browser observation primitives + multi-device CDP emulation.
+    # Browser observation primitives + multi-device CDP emulation + CDP file upload.
+    fixtures = project / "fixtures"
+    fixtures.mkdir()
+    sample_png = fixtures / "sample.png"
+    sample_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-pinball-upload-test"
+    sample_png.write_bytes(sample_bytes)
     (project / "semantics/browser-reads.toml").write_text("""
 [[operation]]
 id = "title-is-memory"
@@ -133,8 +138,23 @@ phrase = "The viewport width is {width}"
 params = { width = "string" }
 read = { op = "browser.text", locator = { testid = "viewport-width" } }
 compare = { equals = "{width}", timeout = 5000 }
+
+[[operation]]
+id = "upload-sample"
+kind = "action"
+phrase = "I upload the sample image {path}"
+params = { path = "quoted" }
+steps = [{ op = "browser.upload", locator = { testid = "file-upload" }, path = "{path}" }]
+
+[[operation]]
+id = "uploaded-file-summary"
+kind = "observation"
+phrase = "The uploaded file summary is {summary}"
+params = { summary = "quoted" }
+read = { op = "browser.text", locator = { testid = "uploaded-file" } }
+compare = { equals = "{summary}", timeout = 5000 }
 """)
-    (project / "tests/browser-reads.pinball").write_text("""test "Browser observation primitives"
+    (project / "tests/browser-reads.pinball").write_text(f"""test "Browser observation primitives"
 from "Memory created"
 expect
   The page title is Memory
@@ -155,10 +175,15 @@ matrix
   device
     "iPhone 15"
 expect The viewport width is 393
+
+test "CDP file upload"
+from "Memory created"
+do I upload the sample image "fixtures/sample.png"
+expect The uploaded file summary is "sample.png:image/png:{len(sample_bytes)}"
 """)
     _, out = run_cli(project, "run", "tests/browser-reads.pinball", "--json")
     reads = [e for e in events(out) if e.get("type") == "test"]
-    assert len(reads) == 3 and all(e["status"] == "passed" for e in reads), reads
+    assert len(reads) == 4 and all(e["status"] == "passed" for e in reads), reads
 
     # Navigation error sanitization (strip query and fragment).
     (project / "semantics/navigation.toml").write_text("""

@@ -2,15 +2,15 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { test, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join as joinPath } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, extname, isAbsolute, join as joinPath, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@playwright/test/reporter';
 
 export { test };
 
 type Data = Record<string, any>;
-type Context = { baseURL: string; page?: Page; httpURL: string; guestAdapter?: string; mockControl?: string };
+type Context = { baseURL: string; root: string; page?: Page; httpURL: string; guestAdapter?: string; mockControl?: string };
 type Check = () => Promise<void>;
 
 const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
@@ -127,6 +127,22 @@ async function mockControl(ctx: Context, path: string, body?: Data): Promise<Dat
   return payload;
 }
 
+function mimeTypeForPath(filePath: string): string {
+  switch (extname(filePath).toLowerCase()) {
+    case '.png': return 'image/png';
+    case '.jpg':
+    case '.jpeg': return 'image/jpeg';
+    case '.webp': return 'image/webp';
+    case '.gif': return 'image/gif';
+    case '.svg': return 'image/svg+xml';
+    case '.pdf': return 'application/pdf';
+    case '.txt': return 'text/plain';
+    case '.json': return 'application/json';
+    case '.csv': return 'text/csv';
+    default: return 'application/octet-stream';
+  }
+}
+
 export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   await test.step(redact(p.op), async () => {
     try {
@@ -140,10 +156,29 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
         case 'browser.click': await locator(ctx.page!,p.locator).click(); break;
         case 'browser.fill': await locator(ctx.page!,p.locator).fill(String(p.value)); break;
         case 'browser.select': await locator(ctx.page!,p.locator).selectOption(String(p.value)); break;
+        case 'browser.upload': {
+          const rootDir = realpathSync(ctx.root);
+          if (typeof p.path !== 'string' || !p.path || isAbsolute(p.path)) {
+            throw new Error('browser.upload path must be relative to the project root');
+          }
+          const resolved = realpathSync(resolvePath(rootDir, p.path));
+          const rel = relativePath(rootDir, resolved);
+          if (rel.startsWith('..') || isAbsolute(rel)) {
+            throw new Error('browser.upload path escapes project root');
+          }
+          const buffer = readFileSync(resolved);
+          const mimeType = typeof p.mime_type === 'string' && p.mime_type ? p.mime_type : mimeTypeForPath(resolved);
+          await locator(ctx.page!, p.locator).setInputFiles({
+            name: basename(resolved),
+            mimeType,
+            buffer,
+          });
+          break;
+        }
         default: throw new Error('Unsupported mutation');
       }
     } catch (error) {
-      const detail = p.op === 'browser.goto' ? '\n' + errorDetail(error) : '';
+      const detail = p.op === 'browser.goto' || p.op === 'browser.upload' ? '\n' + errorDetail(error) : '';
       throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')' + detail);
     }
   });
@@ -395,6 +430,7 @@ export async function physicalBranches(
         return {
           page,
           baseURL: 'http://127.0.0.1:' + config.app_port,
+          root: config.root,
           httpURL: endpoint.http,
           guestAdapter: endpoint.adapter,
           mockControl: endpoint.mockControl,

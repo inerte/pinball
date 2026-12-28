@@ -115,6 +115,7 @@ fn allowed(kind: &str, primitive: &str) -> bool {
                 | "browser.click"
                 | "browser.fill"
                 | "browser.select"
+                | "browser.upload"
                 | "http.request"
                 | "mock.stub"
                 | "mock.reset"
@@ -679,12 +680,21 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
             bail!("mock.request field must be a string");
         }
     }
+    if op == "browser.upload" {
+        if value.get("path").is_some_and(|v| !v.is_string()) {
+            bail!("browser.upload path must be a string");
+        }
+        if value.get("mime_type").is_some_and(|v| !v.is_string()) {
+            bail!("browser.upload mime_type must be a string");
+        }
+    }
     let required: &[&str] = match op {
         "browser.goto" | "http.read" | "http.request" | "fs.exists" | "fs.text" | "fs.size"
         | "fs.modified" => &["path"],
         "browser.title" | "browser.url" | "mock.reset" => &[],
         "browser.cookie" => &["name", "value"],
         "browser.fill" | "browser.select" => &["locator", "value"],
+        "browser.upload" => &["locator", "path"],
         "browser.attribute" => &["locator", "name"],
         "sqlite.exec" | "sqlite.read" => &["sql"],
         "mock.stub" => &["service", "path"],
@@ -953,4 +963,64 @@ fn mock_primitives_enforce_capabilities_and_schema() {
         .is_err()
     );
     assert!(validate_primitive("observation", &json!({"op":"mock.count"})).is_err());
+}
+
+#[test]
+fn browser_upload_enforces_capabilities_and_schema() {
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"},"path":"fixtures/sample.png"})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"},"path":"{path}","mime_type":"image/png"})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_primitive(
+            "setup",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"},"path":"fixtures/sample.png"})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_primitive(
+            "observation",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"},"path":"fixtures/sample.png"})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op":"browser.upload","path":"fixtures/sample.png"})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"}})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"},"path":123})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op":"browser.upload","locator":{"css":"input[type=\"file\"]"},"path":"fixtures/sample.png","mime_type":false})
+        )
+        .is_err()
+    );
 }

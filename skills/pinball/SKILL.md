@@ -13,7 +13,11 @@ and existing behavioral files before drafting scenarios.
    `pinball vocabulary --used-by <id>` before changing a definition.
 3. Express the user's observable outcome in `.pinball` files. Put
    selectors, requests, and queries in application-owned TOML. Compose
-   existing actions and give repeated groups of checks a state.
+   existing actions and give repeated groups of checks a state. For file
+   inputs, use `browser.upload` in an `action` with a project-root-relative
+   `path` (and optional `mime_type`); Pinball transfers the file bytes over
+   CDP into the guest browser and invalidates dependent branch snapshots when
+   the fixture changes.
 4. Use setup to prepare prerequisites. Exercise the intended product
    interface in `do`. Verify the result with specific evidence. For an
    attempted mutation, verify both the user-facing result and the persisted
