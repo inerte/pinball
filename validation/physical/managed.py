@@ -219,8 +219,25 @@ expect The uploaded file summary is "sample.png:image/png:{len(sample_bytes)}"
     _, out = run_cli(project, "run", "tests/browser-reads.pinball", "--json")
     reads = [e for e in events(out) if e.get("type") == "test"]
     assert len(reads) == 4 and all(e["status"] == "passed" for e in reads), reads
-    # Both Desktop Chrome and iPhone 15 reuse the cached Memory created VM snapshot.
-    assert sum(s["title"].startswith("Create snapshot") for c in reads for s in c["steps"]) == 0, reads
+    # Only desktop was warmed above. Mobile must build its entire ancestor chain.
+    for case in reads:
+        titles = [step["title"] for step in case["steps"]]
+        created = [title for title in titles if title.startswith("Create snapshot")]
+        if case["title"] == "Mobile width":
+            assert created == [
+                "Create snapshot Synthetic account exists",
+                "Create snapshot Onboarding pending",
+                "Create snapshot Memory created",
+            ], titles
+        else:
+            assert not created and "Restore cached branch Memory created" in titles, titles
+
+    _, out = run_cli(project, "run", "tests/browser-reads.pinball", "--test", "Mobile width", "--json")
+    mobile = [e for e in events(out) if e.get("type") == "test"]
+    assert len(mobile) == 1 and mobile[0]["status"] == "passed", mobile
+    titles = [step["title"] for step in mobile[0]["steps"]]
+    assert "Restore cached branch Memory created" in titles, titles
+    assert not any(title.startswith("Create snapshot") for title in titles), titles
 
     # Navigation error sanitization (strip query and fragment).
     (project / "semantics/navigation.toml").write_text("""

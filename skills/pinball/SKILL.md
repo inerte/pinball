@@ -58,7 +58,7 @@ branching guide to configure guest dependencies, readiness checks, and
 fingerprint inputs. Every browser scenario must resolve to a `device` matrix
 value; configure shared `device` (and optional `browser` / `appearance`)
 defaults under `[matrix]` in `pinball.toml` (or on a root branch) and override
-or narrow them on descendant tests where needed. VM snapshots are shared across
-devices automatically unless a branch declares an explicit `device` matrix. Check `pinball doctor` and
+or narrow them on descendant tests where needed. Each device reuses only its own
+branch snapshots. Check `pinball doctor` and
 `pinball cache inspect` before invalidating a branch. `pinball explain` shows
 the branch and test operations.
