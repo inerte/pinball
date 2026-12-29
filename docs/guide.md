@@ -119,6 +119,11 @@ Configure `[environment.qemu]` in `pinball.toml` pointing to a prepared
 managed guest image (`managed_image = ".pinball/guest"`) or custom
 `kernel`/`initrd`/`disk`. Pinball runs every scenario in an isolated QEMU
 snapshot environment on macOS Apple Silicon (HVF) or Linux x86_64 (KVM).
+When branches only establish server, database, or session state (and leaf
+tests navigate before asserting layout/viewport), set
+`share_snapshots_across_devices = true` under `[environment.qemu]` to
+reuse VM snapshots across devices (branches with an explicit `device`
+matrix remain device-pinned).
 For browserless services, build the guest with `pinball guest build --browser none`
 and omit browser/device matrices. For SQLite and filesystem observations, start
 `/pinball/guest-adapter.py` inside the guest and set

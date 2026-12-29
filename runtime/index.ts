@@ -298,6 +298,7 @@ type BranchStep = {
   source?: Data;
   cassette?: string;
   signature: string;
+  devicePinned?: boolean;
   run: (ctx: Context) => Promise<void>;
 };
 
@@ -462,7 +463,7 @@ export async function physicalBranches(
         userAgent: use.userAgent,
       }
     : undefined;
-  const identity = {
+  const sharedIdentity = {
     compatibility: config.identity,
     boot: config.kernel_args,
     memory_mib: config.memory_mib,
@@ -472,9 +473,20 @@ export async function physicalBranches(
     cdp_port: config.cdp_port,
     guest_adapter_port: config.guest_adapter_port,
     quiesce_path: config.quiesce_path,
+  };
+  const deviceSpecificIdentity = {
+    ...sharedIdentity,
     ...(deviceIdentity ? { device: deviceIdentity } : {}),
   };
+  const baseProjectName = useBrowser
+    ? `${use.browserName ?? 'chromium'}-${use.colorScheme ?? 'light'}`
+    : `backend-${use.colorScheme ?? 'light'}`;
+  let branchDevicePinned = false;
   const entries = branches.map(branch => {
+    branchDevicePinned = branchDevicePinned || Boolean(branch.devicePinned);
+    const shareBranch = Boolean(config.share_snapshots_across_devices) && !branchDevicePinned;
+    const branchIdentity = shareBranch ? sharedIdentity : deviceSpecificIdentity;
+    const branchProject = shareBranch ? baseProjectName : project.name;
     let cassetteHash: string | undefined;
     if (config.mocks?.dir && branch.cassette) {
       const cassettePath = joinPath(config.mocks.dir, branch.cassette);
@@ -483,15 +495,15 @@ export async function physicalBranches(
       }
     }
     const key: string = createHash('sha256').update(JSON.stringify({
-      parent, definition: branch.signature, identity, project: project.name,
+      parent, definition: branch.signature, identity: branchIdentity, project: branchProject,
       ...(cassetteHash ? { cassette: cassetteHash } : {}),
     })).digest('hex');
     const entry = {
       name: branch.name, parent, key,
       fingerprints: {
         branch: createHash('sha256').update(branch.signature).digest('hex'),
-        environment: createHash('sha256').update(JSON.stringify(identity)).digest('hex'),
-        project: project.name,
+        environment: createHash('sha256').update(JSON.stringify(branchIdentity)).digest('hex'),
+        project: branchProject,
         ...(cassetteHash ? { cassette: cassetteHash } : {}),
       },
     };
