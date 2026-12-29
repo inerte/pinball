@@ -5,6 +5,22 @@ use std::{collections::BTreeMap, fs, path::Path};
 fn js(value: &Value) -> String {
     value.to_string()
 }
+fn bound(value: &Value) -> String {
+    fn has_reference(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => {
+                fields.contains_key("$pinballRef") || fields.values().any(has_reference)
+            }
+            Value::Array(values) => values.iter().any(has_reference),
+            _ => false,
+        }
+    }
+    if has_reference(value) {
+        format!("values.bind({})", js(value))
+    } else {
+        js(value)
+    }
+}
 fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
     mappings.push(serde_json::json!({
         "generated_line": out.bytes().filter(|b| *b == b'\n').count() + 1,
@@ -14,9 +30,15 @@ fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
     }));
     let pad = " ".repeat(indent);
     if let Some(p) = n.get("primitive") {
-        out.push_str(&format!("{pad}await mutate(ctx, {}, {});\n", js(p), js(n)));
+        out.push_str(&format!(
+            "{pad}await mutate(ctx, {}, {});\n",
+            bound(p),
+            js(n)
+        ));
+    } else if n["kind"] == "value" {
+        out.push_str(&format!("{pad}await values.remember(ctx, {});\n", js(n)));
     } else if n["kind"] == "observation" {
-        out.push_str(&format!("{pad}await observe(ctx, {});\n", js(n)));
+        out.push_str(&format!("{pad}await observe(ctx, {});\n", bound(n)));
     } else {
         let op = if n["kind"] == "state" {
             "verify"
@@ -66,6 +88,14 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         let mut output = String::from(
             "import { test, mutate, observe, verify, sequence, physicalBranches } from 'pinball-runtime';\n",
         );
+        let remembers = test["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "remember");
+        if remembers {
+            output.push_str("import { ScenarioValues } from 'pinball-runtime';\n");
+        }
         let mut mappings = vec![];
         output.push_str(&format!(
             "test({}, async () => {{\n  await physicalBranches([\n",
@@ -84,6 +114,9 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
             output.push_str("    } },\n");
         }
         output.push_str("  ], async (ctx) => {\n");
+        if remembers {
+            output.push_str("    const values = new ScenarioValues();\n");
+        }
         groups(&mut output, &test["groups"], 4, &mut mappings);
         output.push_str(&format!(
             "  }}, {{ browser: {browser}, name: {}, source: {}, cassette: {} }});\n",

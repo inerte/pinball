@@ -160,6 +160,12 @@ read = { op = "browser.url" }
 compare = { contains = "/memory" }
 
 [[operation]]
+id = "memory-input"
+kind = "value"
+phrase = "the current memory text"
+read = { op = "browser.value", locator = { label = "Memory text" } }
+
+[[operation]]
 id = "input-has-original"
 kind = "observation"
 phrase = "The memory input has Original memory"
@@ -196,6 +202,9 @@ expect
   The page path is /memory
   The full URL contains /memory
   The memory input has Original memory
+remember the current memory text as "original"
+do I reopen the memory
+expect The saved memory is $original
 
 test "Desktop width"
 from "Memory created"

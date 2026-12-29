@@ -268,7 +268,7 @@ impl Vocabulary {
             for ty in def.params.values() {
                 if !matches!(
                     ty.as_str(),
-                    "string" | "quoted" | "integer" | "boolean" | "decimal"
+                    "string" | "quoted" | "integer" | "boolean" | "decimal" | "number"
                 ) && !self.types.contains_key(ty)
                 {
                     bail!("{}: unknown parameter type {ty}", entry.source);
@@ -337,6 +337,14 @@ impl Vocabulary {
                     && def.compare.is_none()
                     && def.read.is_none()
                     && def.reads.is_none()
+            }
+            "value" => {
+                def.phrase.is_some()
+                    && def.steps.is_empty()
+                    && def.checks.is_empty()
+                    && def.read.is_some()
+                    && def.reads.is_none()
+                    && def.compare.is_none()
             }
             "observation" => {
                 def.checks.is_empty()
@@ -457,6 +465,7 @@ impl Vocabulary {
             "string" => Ok(json!(value)),
             "quoted" if quoted => Ok(json!(value)),
             "quoted" => bail!("expected a quoted string"),
+            "number" => Ok(Value::Number(value.parse()?)),
             "integer" => decimal(&value, 0),
             "decimal" => decimal(&value, 2),
             "boolean" => Ok(json!(value.parse::<bool>()?)),
@@ -489,7 +498,7 @@ impl Vocabulary {
         }
     }
 
-    pub fn resolve(&self, kind: &str, phrase: &Phrase) -> Result<Value> {
+    pub fn resolve(&self, kind: &str, phrase: &Phrase, names: &BTreeSet<String>) -> Result<Value> {
         let tokens: BTreeSet<_> = phrase.text.split_whitespace().collect();
         let mut suggestions = vec![];
         let mut invalid = vec![];
@@ -503,7 +512,23 @@ impl Vocabulary {
                     .iter()
                     .enumerate()
                     .map(|(i, name)| {
-                        self.value(&entry.def.params[name], &captures[i + 1])
+                        let token = &captures[i + 1];
+                        let ty = &entry.def.params[name];
+                        if let Some(alias) = token.strip_prefix('$')
+                            && alias.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                        {
+                            if !crate::language::identifier(alias) || !names.contains(alias) {
+                                bail!("unknown remembered value {token}");
+                            }
+                            if !matches!(
+                                ty.as_str(),
+                                "string" | "quoted" | "integer" | "number" | "boolean"
+                            ) {
+                                bail!("remembered values cannot bind to {ty}");
+                            }
+                            return Ok((name.clone(), json!({"$pinballRef":alias, "type":ty})));
+                        }
+                        self.value(ty, token)
                             .with_context(|| format!("{name} ({})", entry.def.params[name]))
                             .map(|v| (name.clone(), v))
                     })
@@ -756,6 +781,9 @@ fn validate_refs(v: &Value, params: &BTreeMap<String, String>) -> Result<()> {
             }
         }
         Value::Object(xs) => {
+            if xs.contains_key("$pinballRef") || xs.contains_key("$pinballJoin") {
+                bail!("reserved Pinball binding key");
+            }
             for x in xs.values() {
                 validate_refs(x, params)?;
             }
@@ -809,6 +837,7 @@ fn substitute(value: &Value, bindings: &Map<String, Value>) -> Result<Value> {
     Ok(match value {
         Value::String(s) => {
             let mut result = String::new();
+            let mut parts = vec![];
             let mut end = 0;
             for capture in SLOT.captures_iter(s) {
                 let m = capture.get(0).unwrap();
@@ -817,7 +846,10 @@ fn substitute(value: &Value, bindings: &Map<String, Value>) -> Result<Value> {
                     return Ok(v.clone());
                 }
                 result.push_str(&s[end..m.start()]);
-                if let Some(string) = v.as_str() {
+                if v.get("$pinballRef").is_some() || v.get("$pinballJoin").is_some() {
+                    parts.push(Value::String(std::mem::take(&mut result)));
+                    parts.push(v.clone());
+                } else if let Some(string) = v.as_str() {
                     result.push_str(string);
                 } else if v.is_number() || v.is_boolean() {
                     result.push_str(&v.to_string());
@@ -827,7 +859,12 @@ fn substitute(value: &Value, bindings: &Map<String, Value>) -> Result<Value> {
                 end = m.end();
             }
             result.push_str(&s[end..]);
-            json!(result)
+            if parts.is_empty() {
+                json!(result)
+            } else {
+                parts.push(Value::String(result));
+                json!({"$pinballJoin":parts})
+            }
         }
         Value::Array(xs) => Value::Array(
             xs.iter()
