@@ -267,21 +267,26 @@ class StubMachine(qemu_module.Machine):
 with tempfile.TemporaryDirectory() as temporary:
     target = Path(temporary) / "vmstate.bin"
 
-    with patch.object(qemu_module, "USE_ZSTD_VMSTATE", True):
+    with patch.object(qemu_module, "USE_ZSTD_VMSTATE", True), patch.object(qemu_module, "ZSTD_BIN", "/usr/bin/zstd"):
         machine = StubMachine(use_shared_ram=False)
         machine.on_migrate = lambda: target.write_bytes(b"compressed")
         machine.save_state(target)
         migrate_args = dict(machine.calls)["migrate"]
         channel = migrate_args["channels"][0]["addr"]
         assert channel["transport"] == "exec", channel
-        assert channel["args"][:2] == ["/bin/sh", "-c"], channel
-        assert 'zstd -1 -T0 -q -f -o "$1.tmp" && mv -f "$1.tmp" "$1"' in channel["args"][2], channel
-        assert channel["args"][-1] == str(target), channel
+        assert channel["args"] == [
+            "/bin/sh",
+            "-c",
+            '"$1" -1 -T0 -q -f -o "$2.tmp" && mv -f "$2.tmp" "$2"',
+            "_",
+            "/usr/bin/zstd",
+            str(target),
+        ], channel
 
         machine.calls.clear()
         machine.load_state(target)
         incoming = dict(machine.calls)["migrate-incoming"]["channels"][0]["addr"]
-        assert incoming == {"transport": "exec", "args": ["zstd", "-d", "-q", "-c", str(target)]}, incoming
+        assert incoming == {"transport": "exec", "args": ["/usr/bin/zstd", "-d", "-q", "-c", str(target)]}, incoming
 
     with patch.object(qemu_module, "USE_ZSTD_VMSTATE", False):
         machine = StubMachine(use_shared_ram=False)

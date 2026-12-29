@@ -20,7 +20,8 @@ import time
 # ~6x (40.4s vs 6.8s) under dirty-page writeback, ubuntu-latest `/dev/shm` (3.9 GiB) is too
 # small for concurrent 2 GiB branch builds, and anonymous `external-v1` restores in 0.76s.
 USE_MMAP_RAM = platform.system() == "Darwin"
-USE_ZSTD_VMSTATE = (not USE_MMAP_RAM) and (shutil.which("zstd") is not None)
+ZSTD_BIN = None if USE_MMAP_RAM else shutil.which("zstd")
+USE_ZSTD_VMSTATE = ZSTD_BIN is not None
 SNAPSHOT_FORMAT = "mmap-v2" if USE_MMAP_RAM else ("zstd-v1" if USE_ZSTD_VMSTATE else "external-v1")
 
 PLATFORMS = {
@@ -261,7 +262,7 @@ class Machine:
                 capabilities=[{"capability": "x-ignore-shared", "state": True}],
             )
         self.qmp("migrate-set-parameters", **{"max-bandwidth": 0})
-        if USE_ZSTD_VMSTATE and not self.use_shared_ram:
+        if USE_ZSTD_VMSTATE and ZSTD_BIN and not self.use_shared_ram:
             self.qmp("migrate", channels=[{
                 "channel-type": "main",
                 "addr": {
@@ -269,8 +270,9 @@ class Machine:
                     "args": [
                         "/bin/sh",
                         "-c",
-                        'zstd -1 -T0 -q -f -o "$1.tmp" && mv -f "$1.tmp" "$1"',
+                        '"$1" -1 -T0 -q -f -o "$2.tmp" && mv -f "$2.tmp" "$2"',
                         "_",
+                        ZSTD_BIN,
                         str(path),
                     ],
                 },
@@ -295,12 +297,12 @@ class Machine:
                 "migrate-set-capabilities",
                 capabilities=[{"capability": "x-ignore-shared", "state": True}],
             )
-        if USE_ZSTD_VMSTATE and not self.use_shared_ram:
+        if USE_ZSTD_VMSTATE and ZSTD_BIN and not self.use_shared_ram:
             self.qmp("migrate-incoming", channels=[{
                 "channel-type": "main",
                 "addr": {
                     "transport": "exec",
-                    "args": ["zstd", "-d", "-q", "-c", str(path)],
+                    "args": [ZSTD_BIN, "-d", "-q", "-c", str(path)],
                 },
             }])
         else:
