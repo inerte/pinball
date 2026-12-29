@@ -92,6 +92,19 @@ async function http(ctx: Context, p: Data, observation: boolean): Promise<unknow
     const status = typeof response.status === 'number' ? response.status : response.status();
     if (!observation) {
       if (status !== (p.status ?? 200)) throw new Error('Unexpected HTTP status ' + status);
+      if (p.response !== undefined) {
+        // Read this response once. Retrying a mutation could repeat its side effects.
+        let body: unknown;
+        try {
+          body = await response.json();
+        } catch {
+          throw new Error('Expected a JSON response');
+        }
+        const { field, equals } = p.response;
+        if (!isDeepStrictEqual(get(body, field), equals)) {
+          throw new Error('HTTP response mismatch at ' + (field || 'root'));
+        }
+      }
       return;
     }
     if (p.result === 'status') return status;
