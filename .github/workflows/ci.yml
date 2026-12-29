@@ -17,7 +17,9 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright test validation/flush.spec.mjs
       - run: python3 validation/verify.py
+      - run: pnpm exec playwright test validation/http.spec.mjs
       - run: python3 validation/physical/guest-adapter-test.py
       - run: python3 validation/physical/cache-test.py
       - run: node --test validation/devices.test.mjs

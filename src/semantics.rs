@@ -604,6 +604,28 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
     if !allowed(kind, op) {
         bail!("capability violation: {kind} cannot use {op}");
     }
+    if op == "http.request"
+        && let Some(response) = value.get("response")
+    {
+        let fields = response
+            .as_object()
+            .context("http.request response must be a table")?;
+        if !fields.contains_key("equals")
+            || fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "field" | "equals"))
+        {
+            bail!("http.request response requires equals and accepts an optional field");
+        }
+        if let Some(field) = fields.get("field")
+            && !is_whole_slot(field)
+            && field
+                .as_str()
+                .is_none_or(|s| !s.is_empty() && !s.starts_with('/'))
+        {
+            bail!("http.request response field must be a JSON Pointer");
+        }
+    }
     if op == "http.read" && !matches!(value["method"].as_str().unwrap_or("GET"), "GET" | "HEAD") {
         bail!("http.read requires GET or HEAD");
     }
@@ -1023,4 +1045,25 @@ fn browser_upload_enforces_capabilities_and_schema() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn http_response_assertions_require_an_expected_value_and_a_valid_field() {
+    let check = |response: Value| {
+        validate_primitive(
+            "action",
+            &json!({"op":"http.request","path":"/","response":response}),
+        )
+    };
+    assert!(check(json!({"field":"/transcription","equals":"{text}"})).is_ok());
+    assert!(check(json!({"equals":{"created":true}})).is_ok());
+    for invalid in [
+        json!("ok"),
+        json!({"field":"/id"}),
+        json!({"field":"id","equals":1}),
+        json!({"field":42,"equals":1}),
+        json!({"feild":"/id","equals":1}),
+    ] {
+        assert!(check(invalid).is_err());
+    }
 }

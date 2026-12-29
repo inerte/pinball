@@ -92,6 +92,19 @@ async function http(ctx: Context, p: Data, observation: boolean): Promise<unknow
     const status = typeof response.status === 'number' ? response.status : response.status();
     if (!observation) {
       if (status !== (p.status ?? 200)) throw new Error('Unexpected HTTP status ' + status);
+      if (p.response !== undefined) {
+        // Read this response once. Retrying a mutation could repeat its side effects.
+        let body: unknown;
+        try {
+          body = await response.json();
+        } catch {
+          throw new Error('Expected a JSON response');
+        }
+        const { field, equals } = p.response;
+        if (!isDeepStrictEqual(get(body, field), equals)) {
+          throw new Error('HTTP response mismatch at ' + (field || 'root'));
+        }
+      }
       return;
     }
     if (p.result === 'status') return status;
@@ -514,9 +527,18 @@ export async function physicalBranches(
       await mockControl(active, '/scope', { ...payload, mode: config.mocks.mode });
     }
   };
-  const flushMockScope = async (active: Context): Promise<Data | undefined> => {
+  const flushMockScope = async (active: Context, failure: unknown): Promise<Data | undefined> => {
     if (active.mockControl && config.mocks) {
-      return mockControl(active, '/flush', {});
+      try {
+        return await mockControl(active, '/flush', {});
+      } catch (error) {
+        const message = 'PINBALL_MOCK_ERROR: Failed to flush mock scope: ' + errorDetail(error);
+        if (failure instanceof Error) {
+          failure.message += '\n' + message;
+          throw failure;
+        }
+        throw new Error(message, { cause: failure ?? error });
+      }
     }
     return undefined;
   };
@@ -635,7 +657,7 @@ export async function physicalBranches(
             } catch (error) {
               runError = error;
             } finally {
-              flushed = await flushMockScope(active).catch(() => undefined);
+              flushed = await flushMockScope(active, runError);
             }
             if (runError !== undefined) {
               throw appendMockDiagnostics(runError, flushed);
@@ -699,7 +721,7 @@ export async function physicalBranches(
       leafError = error;
       await captureFailure(active);
     } finally {
-      flushed = await flushMockScope(active).catch(() => undefined);
+      flushed = await flushMockScope(active, leafError);
     }
     if (leafError !== undefined) {
       throw appendMockDiagnostics(leafError, flushed);
