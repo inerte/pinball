@@ -113,6 +113,20 @@ A browser locator uses one of `role` with optional accessible `name`,
 `label`, `text`, `testid`, or `css`. Any can be nested under a `scope`
 locator. Accessible roles and labels are usually easiest to maintain.
 
+### Check a mutation response
+
+Use `response` on an `http.request` step to verify the JSON returned by the
+original request. Pinball checks the status first, then compares the value at
+the JSON Pointer `field` with `equals`. Omit `field` to compare the entire JSON
+body. Omit `response` to check only the status. A mismatch fails the step
+without polling or sending the mutation again.
+
+```toml
+steps = [
+  { op = "http.request", method = "POST", path = "/orders", body = { item = "tea" }, status = 201, response = { field = "/item", equals = "tea" } },
+]
+```
+
 ## Start the system under test
 
 Configure `[environment.qemu]` in `pinball.toml` pointing to a prepared

@@ -18,6 +18,7 @@ jobs:
       - run: cargo build --locked
       - run: pnpm install --frozen-lockfile
       - run: python3 validation/verify.py
+      - run: pnpm exec playwright test validation/http.spec.mjs
       - run: python3 validation/physical/guest-adapter-test.py
       - run: python3 validation/physical/cache-test.py
   managed-guest-kvm:
