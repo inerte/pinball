@@ -96,6 +96,53 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
         assert diagnostic in run(branched, "check", code=2), diagnostic
     branches.write_text(original)
 
+    # A value is declared in test order, and each test starts with an empty scope.
+    capture = branched / "semantics/capture.toml"
+    capture.write_text("""
+[[operation]]
+id = "current-memory"
+kind = "value"
+phrase = "the current memory"
+read = { op = "browser.text", locator = { testid = "memory" } }
+
+[[operation]]
+id = "save-again"
+kind = "action"
+phrase = "I restore {text}"
+params = { text = "quoted" }
+steps = [{ call = "save", text = "{text}" }]
+""")
+    scenario = branched / "tests/capture.pinball"
+    header = 'test "Capture"\nfrom "Memory created"\n'
+    remember = 'remember the current memory as "original"\n'
+    scenario.write_text(header + remember + 'do I restore $original\nexpect The saved memory is $original\n')
+    run(branched, "compile", "tests/capture.pinball")
+    ir = json.loads((branched / ".pinball/compiled/pinball-ir.json").read_text())
+    steps = [g["operations"][0] for g in ir["tests"][0]["groups"]]
+    assert steps[0]["as"] == "original"
+    assert steps[1]["children"][0]["children"][0]["primitive"]["value"]["$pinballRef"] == "original"
+    assert steps[2]["compare"]["equals"]["$pinballRef"] == "original"
+    scenario.write_text(header + 'expect The saved memory is "$original"\n')
+    run(branched, "check")
+    for body, diagnostic in (
+        ('remember the current memory', 'expected remember'),
+        ('remember the current memory as original', 'expected remember'),
+        ('remember the current memory as ""', 'expected remember'),
+        ('remember the current memory as "two words"', 'expected remember'),
+        (remember + remember, 'duplicate remembered name'),
+        ('do I restore $original\n' + remember, 'unknown remembered value'),
+        (remember + 'test "Other"\nexpect The saved memory is $original', 'unknown remembered value'),
+        (remember + 'expect The saved memory is $original.text', 'unknown remembered value'),
+    ):
+        scenario.write_text(header + body + '\n')
+        assert diagnostic in run(branched, "check", code=2), body
+    scenario.write_text('branch "Invalid"\n' + remember)
+    assert 'remember is only allowed in tests' in run(branched, "check", code=2)
+    scenario.unlink()
+    capture.write_text(capture.read_text().replace('op = "browser.text"', 'op = "browser.click"'))
+    assert 'capability violation' in run(branched, "check", code=2)
+    capture.unlink()
+
     pinball_toml = branched / "pinball.toml"
     original_toml = pinball_toml.read_text()
     pinball_toml.write_text('[environment.qemu]\nmanaged_image = ".pinball/guest"\napp_port = 8080\nready_path = "/health"\nfingerprint_inputs = ["app.mjs"]\n')

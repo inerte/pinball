@@ -21,7 +21,10 @@ and existing behavioral files before drafting scenarios.
 4. Use setup to prepare prerequisites. Exercise the intended product
    interface in `do`. Verify the result with specific evidence. For an
    attempted mutation, verify both the user-facing result and the persisted
-   outcome where appropriate.
+   outcome where appropriate. To track the same item across steps, use
+   `remember the item ID as "original"` with a read-only `kind = "value"`
+   definition, then pass `$original` as a whole parameter. Capture scalar
+   values inside tests after branch restoration. Names are immutable.
 5. Run `pinball check`, use `pinball explain` to confirm bindings and
    composition, and execute the targeted file or test with `pinball run`
    (use `--test/-t FILTER` and `--device NAME` for single-test runs, and

@@ -35,6 +35,32 @@ pub struct Scenario {
     pub matrix: Vec<(String, Vec<String>)>,
 }
 
+impl Phrase {
+    pub fn capture(&self) -> Result<(Self, String)> {
+        let invalid = || anyhow::anyhow!("{}: expected remember <phrase> as \"name\"", self.source);
+        let (text, alias) = self.text.rsplit_once(" as ").ok_or_else(invalid)?;
+        let name: String = serde_json::from_str(alias.trim()).map_err(|_| invalid())?;
+        if text.trim().is_empty() || !identifier(&name) {
+            return Err(invalid());
+        }
+        Ok((
+            Self {
+                text: text.trim_end().to_owned(),
+                source: self.source.clone(),
+            },
+            name,
+        ))
+    }
+}
+
+pub fn identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 pub fn uncomment(line: &str) -> &str {
     let (mut quoted, mut escaped) = (false, false);
     for (i, c) in line.char_indices() {
@@ -128,6 +154,8 @@ pub fn parse(file: &str, input: &str) -> Result<Vec<Scenario>> {
                 {
                     "matrix"
                 }
+                "remember" if test.branch => bail!("{source}: remember is only allowed in tests"),
+                "remember" => "remember",
                 "setup" => "setup",
                 "do" => "do",
                 "state" => "state",

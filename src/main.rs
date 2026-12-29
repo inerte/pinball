@@ -215,10 +215,12 @@ fn effective_matrix<'a>(
 
 fn resolve_groups(scenario: &language::Scenario, vocab: &semantics::Vocabulary) -> Result<Value> {
     let mut groups = vec![];
+    let mut names = std::collections::BTreeSet::new();
     for group in &scenario.steps {
         let kind = match group.kind.as_str() {
             "setup" => "setup",
             "do" => "action",
+            "remember" => "value",
             "state" => "state",
             _ => "observation",
         };
@@ -226,7 +228,17 @@ fn resolve_groups(scenario: &language::Scenario, vocab: &semantics::Vocabulary) 
             .phrases
             .iter()
             .map(|phrase| {
-                let mut op = vocab.resolve(kind, phrase)?;
+                let mut op = if kind == "value" {
+                    let (read, name) = phrase.capture()?;
+                    let mut op = vocab.resolve(kind, &read, &names)?;
+                    if !names.insert(name.clone()) {
+                        bail!("{}: duplicate remembered name {name}", phrase.source);
+                    }
+                    op["as"] = json!(name);
+                    op
+                } else {
+                    vocab.resolve(kind, phrase, &names)?
+                };
                 op["phrase"] = json!(phrase.text);
                 Ok(op)
             })

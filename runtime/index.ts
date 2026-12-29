@@ -203,7 +203,7 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   });
 }
 
-async function read(ctx: Context, p: Data, readTimeout = 1000): Promise<unknown> {
+async function read(ctx: Context, p: Data, readTimeout = 5000): Promise<unknown> {
   switch (p.op) {
     case 'http.read': return http(ctx,p,true);
     case 'sqlite.read': return sqlite(ctx,p);
@@ -260,6 +260,53 @@ async function read(ctx: Context, p: Data, readTimeout = 1000): Promise<unknown>
   }
 }
 
+type Scalar = string | number | boolean;
+
+// One instance per leaf execution. Snapshots never contain these bindings.
+export class ScenarioValues {
+  private readonly values = new Map<string, Scalar>();
+
+  async remember(ctx: Context, n: Data): Promise<void> {
+    await test.step(redact(n.phrase), async () => {
+      const name = n.as;
+      const failure = 'PINBALL_FAILURE: remember $' + name + ' at ' + location(n.origin);
+      if (this.values.has(name)) throw new Error(failure + ': already defined');
+      const primitive = this.bind(n.read);
+      let value: unknown;
+      try {
+        value = await read(ctx, primitive, primitive.timeout);
+      } catch (error) {
+        throw new Error(failure + ': failed to read ' + n.id + ' (' + location(n.source) + ')\n' + errorDetail(error));
+      }
+      if (typeof value !== 'string' && typeof value !== 'boolean' &&
+          !(typeof value === 'number' && Number.isFinite(value))) {
+        throw new Error(failure + ': expected a string, number or boolean');
+      }
+      this.values.set(name, value);
+    });
+  }
+
+  // Only compiler-generated nodes are resolved. Captured strings stay literal.
+  bind(template: Data): Data {
+    const resolve = (node: any): any => {
+      if (node === null || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(resolve);
+      if (Object.hasOwn(node, '$pinballJoin')) return node.$pinballJoin.map(resolve).join('');
+      if (Object.hasOwn(node, '$pinballRef')) {
+        const name = node.$pinballRef;
+        const value = this.values.get(name);
+        const type = node.type === 'quoted' ? 'string' : node.type;
+        if (value === undefined || (type === 'integer' ? !Number.isSafeInteger(value) : typeof value !== type)) {
+          throw new Error('PINBALL_FAILURE: expected $' + name + ' to be ' + type);
+        }
+        return value;
+      }
+      return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, resolve(value)]));
+    };
+    return resolve(template);
+  }
+}
+
 function normalize(value: unknown, spec: Data): unknown {
   if (spec.scale === undefined || typeof value !== 'string') return value;
   const prefix = spec.prefix ?? '';
@@ -278,7 +325,7 @@ export async function observe(ctx: Context, n: Data): Promise<void> {
     const compare = n.compare;
     const operator = ['equals','contains','matches','greater_than'].find(k => Object.hasOwn(compare,k))!;
     let actual: unknown, expected: unknown = compare[operator], issue = '';
-    const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : 5000;
+    const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : undefined;
     const check = async () => {
       try {
         const evidence = n.read ? { actual: await read(ctx,n.read,readTimeout) } :

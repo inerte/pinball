@@ -73,7 +73,7 @@ state runs each time it appears.
 
 Use `params = { name = "quoted" }` to type a `{name}` placeholder. Each
 placeholder occupies one whitespace-delimited token or one JSON string.
-Built-ins are `string`, `quoted`, `integer`, `boolean`, and `decimal`
+Built-ins are `string`, `quoted`, `integer`, `number`, `boolean`, and `decimal`
 (two fractional digits). Named types use `[types.Name]` with optional
 `pattern`, `prefix`, and `scale`, or `[types.Name.values]` for a map.
 Numerical values with a scale become integers in the smallest unit.
@@ -98,6 +98,47 @@ An observation uses either `read` or a map of named `reads`. Use `left` and
 Set `scale` and optional `prefix` to normalize displayed decimal text to an
 integer. Set `timeout` in milliseconds to allow Playwright polling for
 eventually consistent evidence. Omit it for a single read.
+
+## Remember a value within a test
+
+Use `remember` to compare a later result with something the application
+showed earlier. Capture after restoring a branch, before changing the data.
+
+```text
+test "Cancelling deletion preserves the original memory"
+from "Memory created"
+
+remember the current memory text as "original"
+do I request deletion
+do I cancel deletion
+do I reopen the memory
+expect The saved memory is $original
+```
+
+Define the phrase with one read-only primitive. A value has no comparison,
+steps, or checks. Use a state or expectation first if the UI is still loading.
+
+```toml
+[[operation]]
+id = "current-memory"
+kind = "value"
+phrase = "the current memory text"
+read = { op = "browser.text", locator = { testid = "memory" } }
+```
+
+- Each capture requires `as "name"`. Start names with an ASCII letter or
+  underscore and use letters, digits, or underscores thereafter. A block
+  under `remember` captures its entries in order.
+- Use `$name` as a whole phrase parameter. Quoted `"$name"` is literal text.
+  A name can be assigned once and must be defined before use. Branches
+  cannot capture values. Every test execution starts with an empty scope.
+- A single read must return a string, finite number, or boolean. Null,
+  missing fields, objects, and arrays fail the step. Empty strings, zero,
+  and false are valid.
+- Parameters check the captured type without conversion. Use `quoted` or
+  `string` for text, `number` for raw numbers, `integer` for safe integers,
+  and `boolean` for booleans. Scaled decimals and custom parameter types
+  require literals. There are no expressions or property lookups.
 
 ## Adapters
 
