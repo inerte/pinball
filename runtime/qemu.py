@@ -14,7 +14,13 @@ import sys
 import tempfile
 import time
 
-SNAPSHOT_FORMAT = "mmap-v2"
+# Use CoW mmap RAM snapshots (`memory-backend-file` + `x-ignore-shared`) on macOS APFS HVF,
+# where `cp -c` is O(1) and saves drop ~16x (root) / ~44x (child) with half the sys CPU.
+# Keep anonymous `external-v1` on Linux ext4 KVM: `share=on` backed by ext4 stalls boot
+# ~6x (40.4s vs 6.8s) under dirty-page writeback, ubuntu-latest `/dev/shm` (3.9 GiB) is too
+# small for concurrent 2 GiB branch builds, and anonymous `external-v1` restores in 0.76s.
+USE_MMAP_RAM = platform.system() == "Darwin"
+SNAPSHOT_FORMAT = "mmap-v2" if USE_MMAP_RAM else "external-v1"
 
 PLATFORMS = {
     ("Darwin", "arm64"): {
@@ -383,7 +389,7 @@ class Worker:
                 and metadata.get("format") == SNAPSHOT_FORMAT
                 and (artifact / "disk.qcow2").is_file()
                 and (artifact / "vmstate.bin").is_file()
-                and (artifact / "ram.bin").is_file()
+                and (not USE_MMAP_RAM or (artifact / "ram.bin").is_file())
             )
         except (OSError, ValueError, KeyError):
             return False
@@ -589,38 +595,52 @@ class Worker:
             if key is None:
                 backing = Path(self.config["disk"])
                 vmstate = None
-                if writable_ram:
+                if USE_MMAP_RAM and writable_ram:
                     ram_path = guest_dir / "ram.bin"
                     ram_share = True
             else:
                 artifact = self.cache / key
                 backing = artifact / "disk.qcow2"
                 vmstate = artifact / "vmstate.bin"
-                artifact_ram = artifact / "ram.bin"
                 metadata = json.loads((artifact / "metadata.json").read_text())
                 expected_vmstate = metadata.get("vmstate_sha256")
-                expected_ram = metadata.get("ram_sha256")
-                if (
-                    metadata.get("key") != key
-                    or metadata.get("format") != SNAPSHOT_FORMAT
-                    or metadata.get("sha256") != digest(backing)
-                    or not vmstate.is_file()
-                    or not artifact_ram.is_file()
-                    or not expected_vmstate
-                    or not expected_ram
-                ):
-                    raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                if not self.is_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram):
-                    if expected_vmstate != digest(vmstate) or expected_ram != digest(artifact_ram):
+                if USE_MMAP_RAM:
+                    artifact_ram = artifact / "ram.bin"
+                    expected_ram = metadata.get("ram_sha256")
+                    if (
+                        metadata.get("key") != key
+                        or metadata.get("format") != SNAPSHOT_FORMAT
+                        or metadata.get("sha256") != digest(backing)
+                        or not vmstate.is_file()
+                        or not artifact_ram.is_file()
+                        or not expected_vmstate
+                        or not expected_ram
+                    ):
                         raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                    self.mark_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram)
-                if writable_ram:
-                    ram_path = guest_dir / "ram.bin"
-                    clone_file(artifact_ram, ram_path)
-                    ram_share = True
+                    if not self.is_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram):
+                        if expected_vmstate != digest(vmstate) or expected_ram != digest(artifact_ram):
+                            raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                        self.mark_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram)
+                    if writable_ram:
+                        ram_path = guest_dir / "ram.bin"
+                        clone_file(artifact_ram, ram_path)
+                        ram_share = True
+                    else:
+                        ram_path = artifact_ram
+                        ram_share = False
                 else:
-                    ram_path = artifact_ram
-                    ram_share = False
+                    if (
+                        metadata.get("key") != key
+                        or metadata.get("format") != SNAPSHOT_FORMAT
+                        or metadata.get("sha256") != digest(backing)
+                        or not vmstate.is_file()
+                        or not expected_vmstate
+                    ):
+                        raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                    if not self.is_verified(key, vmstate, expected_vmstate):
+                        if expected_vmstate != digest(vmstate):
+                            raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                        self.mark_verified(key, vmstate, expected_vmstate)
             create_overlay(backing, image)
             control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
             self.serial_path = control_dir / "serial"
@@ -682,8 +702,7 @@ class Worker:
         if (
             self.lock_modes.get(key) != "ex"
             or self.guest is None
-            or not self.writable_ram
-            or self.ram_path is None
+            or (USE_MMAP_RAM and (not self.writable_ram or self.ram_path is None))
         ):
             raise ValueError("Snapshot creation requires its exclusive lock and an active guest with writable RAM")
         self.validate_space()
@@ -701,30 +720,41 @@ class Worker:
                 if self.loaded_snapshot:
                     rebase_overlay(self.image, self.config["disk"])
                 disk = pending / "disk.qcow2"
-                ram = pending / "ram.bin"
                 self.image.rename(disk)
-                self.ram_path.rename(ram)
+                ram = None
+                if USE_MMAP_RAM:
+                    ram = pending / "ram.bin"
+                    self.ram_path.rename(ram)
                 self.stop()
                 metadata["sha256"] = digest(disk)
                 metadata["vmstate_sha256"] = digest(vmstate)
-                metadata["ram_sha256"] = digest(ram)
-                metadata["allocated_bytes"] = (
-                    disk.stat().st_blocks * 512
-                    + vmstate.stat().st_blocks * 512
-                    + ram.stat().st_blocks * 512
-                )
-                metadata["vm_state_bytes"] = vmstate.stat().st_size + ram.stat().st_size
+                if ram is not None:
+                    metadata["ram_sha256"] = digest(ram)
+                    metadata["allocated_bytes"] = (
+                        disk.stat().st_blocks * 512
+                        + vmstate.stat().st_blocks * 512
+                        + ram.stat().st_blocks * 512
+                    )
+                    metadata["vm_state_bytes"] = vmstate.stat().st_size + ram.stat().st_size
+                else:
+                    metadata["allocated_bytes"] = (
+                        disk.stat().st_blocks * 512 + vmstate.stat().st_blocks * 512
+                    )
+                    metadata["vm_state_bytes"] = vmstate.stat().st_size
                 # Serialize quota checks and publication across independent branches.
                 with (self.cache / "quota.lock").open("a") as quota:
                     fcntl.flock(quota, fcntl.LOCK_EX)
                     self.publish(artifact, pending, metadata)
-                    self.mark_verified(
-                        key,
-                        artifact / "vmstate.bin",
-                        metadata["vmstate_sha256"],
-                        artifact / "ram.bin",
-                        metadata["ram_sha256"],
-                    )
+                    if ram is not None:
+                        self.mark_verified(
+                            key,
+                            artifact / "vmstate.bin",
+                            metadata["vmstate_sha256"],
+                            artifact / "ram.bin",
+                            metadata["ram_sha256"],
+                        )
+                    else:
+                        self.mark_verified(key, artifact / "vmstate.bin", metadata["vmstate_sha256"])
                 self.acquire_lock(key, metadata["name"], exclusive=False)
         finally:
             self.stop()
