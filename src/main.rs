@@ -374,6 +374,194 @@ fn branch_definition(
     }))
 }
 
+fn parse_shard(spec: &str) -> Result<(usize, usize)> {
+    let (index_raw, total_raw) = spec
+        .split_once('/')
+        .filter(|(_, rest)| !rest.contains('/'))
+        .with_context(|| {
+            format!("invalid --shard value {spec:?}; expected INDEX/TOTAL with 1 <= INDEX <= TOTAL")
+        })?;
+    let index = index_raw.parse::<usize>().with_context(|| {
+        format!("invalid --shard value {spec:?}; expected INDEX/TOTAL with 1 <= INDEX <= TOTAL")
+    })?;
+    let total = total_raw.parse::<usize>().with_context(|| {
+        format!("invalid --shard value {spec:?}; expected INDEX/TOTAL with 1 <= INDEX <= TOTAL")
+    })?;
+    if total == 0 || index == 0 || index > total {
+        bail!("invalid --shard value {spec:?}; expected INDEX/TOTAL with 1 <= INDEX <= TOTAL");
+    }
+    Ok((index, total))
+}
+
+fn select_shard(tests: Vec<Value>, index: usize, total: usize) -> Vec<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if tests.is_empty() {
+        return Vec::new();
+    }
+    if total == 1 {
+        return tests;
+    }
+
+    let cap = tests.len().div_ceil(total);
+    let mut direct_tests: BTreeMap<Option<String>, Vec<Value>> = BTreeMap::new();
+    let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+
+    for test in tests {
+        let parent = test["parent"].as_str().map(str::to_owned);
+        if let Some(ancestors) = test["ancestors"].as_array() {
+            let names: Vec<&str> = ancestors.iter().filter_map(Value::as_str).collect();
+            if let Some(first) = names.first() {
+                roots.insert((*first).to_owned());
+            }
+            for pair in names.windows(2) {
+                children
+                    .entry(pair[0].to_owned())
+                    .or_default()
+                    .insert(pair[1].to_owned());
+            }
+        }
+        direct_tests.entry(parent).or_default().push(test);
+    }
+
+    struct Cluster {
+        key: String,
+        branch_count: usize,
+        tests: Vec<Value>,
+    }
+
+    fn collect_subtree(
+        branch: &str,
+        direct_tests: &mut BTreeMap<Option<String>, Vec<Value>>,
+        children: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Vec<Value> {
+        let mut all = direct_tests
+            .remove(&Some(branch.to_owned()))
+            .unwrap_or_default();
+        if let Some(child_names) = children.get(branch) {
+            for child in child_names {
+                all.extend(collect_subtree(child, direct_tests, children));
+            }
+        }
+        all
+    }
+
+    fn count_subtree(
+        branch: &str,
+        direct_tests: &BTreeMap<Option<String>, Vec<Value>>,
+        children: &BTreeMap<String, BTreeSet<String>>,
+    ) -> usize {
+        let own = direct_tests
+            .get(&Some(branch.to_owned()))
+            .map_or(0, Vec::len);
+        let child_sum = children.get(branch).map_or(0, |child_names| {
+            child_names
+                .iter()
+                .map(|c| count_subtree(c, direct_tests, children))
+                .sum()
+        });
+        own + child_sum
+    }
+
+    fn make_cluster(key: String, tests: Vec<Value>) -> Cluster {
+        let unique_branches: BTreeSet<&str> = tests
+            .iter()
+            .filter_map(|t| t["ancestors"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        Cluster {
+            key,
+            branch_count: unique_branches.len(),
+            tests,
+        }
+    }
+
+    fn partition_branch(
+        branch: &str,
+        direct_tests: &mut BTreeMap<Option<String>, Vec<Value>>,
+        children: &BTreeMap<String, BTreeSet<String>>,
+        cap: usize,
+        clusters: &mut Vec<Cluster>,
+    ) {
+        let total_in_subtree = count_subtree(branch, direct_tests, children);
+        if total_in_subtree == 0 {
+            return;
+        }
+        if total_in_subtree <= cap {
+            let group = collect_subtree(branch, direct_tests, children);
+            clusters.push(make_cluster(format!("branch:{branch}"), group));
+            return;
+        }
+        let mut own = direct_tests
+            .remove(&Some(branch.to_owned()))
+            .unwrap_or_default();
+        let mut chunk_idx = 0usize;
+        while !own.is_empty() {
+            let take = own.len().min(cap);
+            let chunk: Vec<Value> = own.drain(..take).collect();
+            clusters.push(make_cluster(format!("branch:{branch}#{chunk_idx}"), chunk));
+            chunk_idx += 1;
+        }
+        if let Some(child_names) = children.get(branch) {
+            for child in child_names {
+                partition_branch(child, direct_tests, children, cap, clusters);
+            }
+        }
+    }
+
+    let mut clusters = Vec::new();
+    if let Some(mut unbranched) = direct_tests.remove(&None) {
+        let mut chunk_idx = 0usize;
+        while !unbranched.is_empty() {
+            let take = unbranched.len().min(cap);
+            let chunk: Vec<Value> = unbranched.drain(..take).collect();
+            clusters.push(make_cluster(format!("root#{chunk_idx}"), chunk));
+            chunk_idx += 1;
+        }
+    }
+    for root in &roots {
+        partition_branch(root, &mut direct_tests, &children, cap, &mut clusters);
+    }
+
+    clusters.sort_by(|a, b| {
+        b.tests
+            .len()
+            .cmp(&a.tests.len())
+            .then_with(|| b.branch_count.cmp(&a.branch_count))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    let mut shards: Vec<(usize, BTreeSet<String>, Vec<Value>)> = (0..total)
+        .map(|_| (0, BTreeSet::new(), Vec::new()))
+        .collect();
+    for cluster in clusters {
+        let target = shards
+            .iter()
+            .enumerate()
+            .min_by_key(|(i, (count, branches, _))| (*count, branches.len(), *i))
+            .map(|(i, _)| i)
+            .expect("total >= 1");
+        let slot = &mut shards[target];
+        slot.0 += cluster.tests.len();
+        for t in &cluster.tests {
+            if let Some(ancestors) = t["ancestors"].as_array() {
+                for a in ancestors.iter().filter_map(Value::as_str) {
+                    slot.1.insert(a.to_owned());
+                }
+            }
+        }
+        slot.2.extend(cluster.tests);
+    }
+
+    shards
+        .into_iter()
+        .nth(index - 1)
+        .map(|(_, _, list)| list)
+        .unwrap_or_default()
+}
+
 fn compile(
     root: &Path,
     paths: Vec<PathBuf>,
@@ -382,6 +570,7 @@ fn compile(
     build: Option<&str>,
     test_filter: Option<&str>,
     device_filter: Option<&str>,
+    shard: Option<(usize, usize)>,
     timings: bool,
 ) -> Result<Value> {
     if let Some(device) = device_filter
@@ -593,6 +782,9 @@ fn compile(
     if device_filter.is_some() && tests.is_empty() && affected.is_none() {
         bail!("no scenarios matched --device {:?}", device_filter.unwrap());
     }
+    if let Some((index, total)) = shard {
+        tests = select_shard(tests, index, total);
+    }
     if timings {
         eprintln!(
             "parse_us={} resolve_us={}",
@@ -600,7 +792,7 @@ fn compile(
             resolution.elapsed().as_micros()
         );
     }
-    if !tests.is_empty() {
+    if shard.is_some() || !tests.is_empty() {
         let required: std::collections::BTreeSet<_> = tests
             .iter()
             .flat_map(|test| test["ancestors"].as_array().unwrap())
@@ -659,12 +851,14 @@ fn run_cache_key(
     affected: Option<&str>,
     test_filter: Option<&str>,
     device_filter: Option<&str>,
+    shard: Option<(usize, usize)>,
 ) -> Result<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     affected.hash(&mut hash);
     test_filter.hash(&mut hash);
     device_filter.hash(&mut hash);
+    shard.hash(&mut hash);
     for compiler_source in [
         include_str!("main.rs"),
         include_str!("language.rs"),
@@ -719,7 +913,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             "--payload" | "--output" | "--browser" | "--cache" if command == "guest" => {}
             "--runtime" if command == "init" => {}
             "--used-by" if command == "vocabulary" => {}
-            "--affected" | "--test" | "-t" | "--device"
+            "--affected" | "--test" | "-t" | "--device" | "--shard"
                 if matches!(command, "run" | "check" | "compile" | "explain") => {}
             other if other.starts_with('-') => bail!("unexpected option {other} for {command}"),
             path => {
@@ -748,6 +942,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     let option = |name: &str| options.get(name).copied();
     let test_filter = option("--test");
     let device_filter = option("--device");
+    let shard = option("--shard").map(parse_shard).transpose()?;
     let record = flags.contains("--record");
     let record_all = flags.contains("--record-all");
     let live = flags.contains("--live");
@@ -786,7 +981,9 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         println!(
             "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor> [path or query] [--root DIR] [--json]"
         );
-        println!("Selection options: --test/-t FILTER, --device NAME, --affected ID");
+        println!(
+            "Selection options: --test/-t FILTER, --device NAME, --affected ID, --shard INDEX/TOTAL"
+        );
         println!("Mock options (run): --record [--record-all], --live");
         println!(
             "Execution options: --no-cache, --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH"
@@ -1164,6 +1361,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             option("--affected"),
             test_filter,
             device_filter,
+            shard,
         )?;
         let output = base.join(&key);
         if !flags.contains("--timings")
@@ -1198,6 +1396,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         build,
         test_filter,
         device_filter,
+        shard,
         flags.contains("--timings"),
     )?;
     if command == "vocabulary" {
@@ -1255,7 +1454,11 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         return Ok(0);
     }
     if ir["tests"].as_array().unwrap().is_empty() {
-        println!("No affected scenarios");
+        if let Some((index, total)) = shard {
+            println!("No scenarios in shard {index}/{total}");
+        } else {
+            println!("No affected scenarios");
+        }
         return Ok(0);
     }
     fs::create_dir_all(&base)?;
@@ -1665,5 +1868,91 @@ mod tests {
         assert!(b.starts_with("tests/collide/foo-bar-") && b.ends_with(".json"));
         assert_eq!(cassette_slug("!!!"), "scenario");
         assert!(cassette_slug(&"a".repeat(120)).len() == 80);
+    }
+
+    #[test]
+    fn shard_parsing_and_branch_aware_distribution() {
+        assert_eq!(parse_shard("1/1").unwrap(), (1, 1));
+        assert_eq!(parse_shard("2/4").unwrap(), (2, 4));
+        assert_eq!(parse_shard("4/4").unwrap(), (4, 4));
+        for bad in ["0/4", "5/4", "1/0", "abc", "1/2/3", "/2", "1/"] {
+            assert!(parse_shard(bad).is_err(), "expected error for {bad}");
+        }
+
+        let mk = |name: &str, parent: Option<&str>, ancestors: &[&str]| {
+            json!({
+                "name": name,
+                "parent": parent,
+                "ancestors": ancestors,
+            })
+        };
+
+        let tests = vec![
+            mk("conn-1", Some("Connections"), &["Family", "Connections"]),
+            mk("conn-2", Some("Connections"), &["Family", "Connections"]),
+            mk(
+                "events-1",
+                Some("Events"),
+                &["Family", "Connections", "Events"],
+            ),
+            mk(
+                "events-2",
+                Some("Events"),
+                &["Family", "Connections", "Events"],
+            ),
+            mk("insights-1", Some("Insights"), &["Family", "Insights"]),
+            mk("insights-2", Some("Insights"), &["Family", "Insights"]),
+            mk("sugg-1", Some("Suggestions"), &["Family", "Suggestions"]),
+            mk("sugg-2", Some("Suggestions"), &["Family", "Suggestions"]),
+        ];
+
+        // Subtree affinity: Connections + Events stay together on one shard with total=2.
+        let s1: Vec<String> = select_shard(tests.clone(), 1, 2)
+            .into_iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        let s2: Vec<String> = select_shard(tests.clone(), 2, 2)
+            .into_iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(s1.len(), 4);
+        assert_eq!(s2.len(), 4);
+        let mut combined = [s1.clone(), s2.clone()].concat();
+        combined.sort();
+        let mut expected: Vec<String> = tests
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(combined, expected);
+        let conn_in_s1 = s1.iter().any(|n| n.starts_with("conn-"));
+        let events_in_s1 = s1.iter().any(|n| n.starts_with("events-"));
+        assert_eq!(conn_in_s1, events_in_s1, "s1={s1:?}, s2={s2:?}");
+
+        // Oversized single branch splits across shards.
+        let big: Vec<Value> = (0..6)
+            .map(|i| mk(&format!("big-{i}"), Some("Shared"), &["Shared"]))
+            .collect();
+        let mut seen = Vec::new();
+        for idx in 1..=3 {
+            let part = select_shard(big.clone(), idx, 3);
+            assert_eq!(part.len(), 2, "shard {idx} = {part:?}");
+            seen.extend(
+                part.into_iter()
+                    .map(|t| t["name"].as_str().unwrap().to_owned()),
+            );
+        }
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec!["big-0", "big-1", "big-2", "big-3", "big-4", "big-5"]
+        );
+
+        // Trailing empty shard when total > tests.len().
+        let small = vec![mk("only-1", None, &[]), mk("only-2", None, &[])];
+        assert_eq!(select_shard(small.clone(), 1, 4).len(), 1);
+        assert_eq!(select_shard(small.clone(), 2, 4).len(), 1);
+        assert!(select_shard(small.clone(), 3, 4).is_empty());
+        assert!(select_shard(small, 4, 4).is_empty());
     }
 }

@@ -24,7 +24,8 @@ and existing behavioral files before drafting scenarios.
    outcome where appropriate.
 5. Run `pinball check`, use `pinball explain` to confirm bindings and
    composition, and execute the targeted file or test with `pinball run`
-   (use `--test/-t FILTER` and `--device NAME` for single-test runs).
+   (use `--test/-t FILTER` and `--device NAME` for single-test runs, and
+   `--shard INDEX/TOTAL` for branch-aware CI sharding).
 6. Isolate external HTTP dependencies behind `[mocks.services.*]` in
    `pinball.toml` and point the guest app at `PINBALL_MOCK_URL/<service>`
    (default `http://10.0.2.100:9300/<service>`). Never place real API keys

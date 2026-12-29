@@ -474,4 +474,19 @@ steps = [{ op = "browser.upload", locator = { css = "input[type=\\"file\\"]" }, 
     assert "capability violation" in run(upload_proj, "check", code=2)
     bad_setup.unlink()
 
+    # Branch-aware --shard validation and disjoint partitioning.
+    for bad in ("0/2", "3/2", "1/0", "bad"):
+        assert "invalid --shard" in run(branching, "check", "--shard", bad, code=2), bad
+    full_ir = json.loads(run(branching, "explain"))
+    shard_1 = json.loads(run(branching, "explain", "--shard", "1/2"))
+    shard_2 = json.loads(run(branching, "explain", "--shard", "2/2"))
+    all_names = sorted(t["name"] for t in full_ir["tests"])
+    s1_names = [t["name"] for t in shard_1["tests"]]
+    s2_names = [t["name"] for t in shard_2["tests"]]
+    assert sorted(s1_names + s2_names) == all_names, (all_names, s1_names, s2_names)
+    assert set(s1_names).isdisjoint(s2_names), (s1_names, s2_names)
+    for part in (shard_1, shard_2):
+        used_branches = {a for t in part["tests"] for a in t["ancestors"]}
+        assert set(part["branches"].keys()) == used_branches, (part["branches"].keys(), used_branches)
+
 print("Validated examples, snapshot-only configs, CLI selection, mock server, compiler rejections, cache pruning, and external package adoption.")
