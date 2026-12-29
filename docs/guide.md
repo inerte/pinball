@@ -134,7 +134,8 @@ Use `pinball vocabulary <query>` and `pinball vocabulary --used-by <id>`
 to find reuse and review the impact of a definition change. Use
 `pinball check` to find compiler errors and `pinball explain <file>` to
 inspect resolved operation IDs and evidence sources. Filter scenarios with
-`--test/-t FILTER`, narrow devices with `--device NAME`, or validate affected
+`--test/-t FILTER`, narrow devices with `--device NAME`, partition work by
+branch subtree with `--shard INDEX/TOTAL`, or validate affected
 tests with `pinball run tests/ --affected <id>`. Use `--record` (or
 `--record-all`) to capture per-test mock cassettes and `--live` to verify
 against configured upstreams without modifying cassettes.
