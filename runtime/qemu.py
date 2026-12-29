@@ -270,7 +270,7 @@ class Machine:
                     "args": [
                         "/bin/sh",
                         "-c",
-                        '"$1" -1 -T0 -q -f -o "$2.tmp" && mv -f "$2.tmp" "$2"',
+                        '"$1" -1 -T1 -q -f -o "$2.tmp" && mv -f "$2.tmp" "$2"',
                         "_",
                         ZSTD_BIN,
                         str(path),
