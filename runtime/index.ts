@@ -184,7 +184,7 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   });
 }
 
-async function read(ctx: Context, p: Data): Promise<unknown> {
+async function read(ctx: Context, p: Data, readTimeout = 1000): Promise<unknown> {
   switch (p.op) {
     case 'http.read': return http(ctx,p,true);
     case 'sqlite.read': return sqlite(ctx,p);
@@ -225,7 +225,7 @@ async function read(ctx: Context, p: Data): Promise<unknown> {
       }
       return entry.body_json !== null && entry.body_json !== undefined ? entry.body_json : entry.body;
     }
-    case 'browser.text': return (await locator(ctx.page!,p.locator).innerText({timeout:1000})).trim();
+    case 'browser.text': return (await locator(ctx.page!,p.locator).innerText({timeout:readTimeout})).trim();
     case 'browser.title': return ctx.page!.title();
     case 'browser.url': {
       const href = ctx.page!.url();
@@ -233,10 +233,10 @@ async function read(ctx: Context, p: Data): Promise<unknown> {
       const parsed = new URL(href);
       return p.part === 'pathname' ? parsed.pathname : parsed.pathname + parsed.search;
     }
-    case 'browser.value': return locator(ctx.page!,p.locator).inputValue({timeout:1000});
-    case 'browser.attribute': return locator(ctx.page!,p.locator).getAttribute(p.name,{timeout:1000});
+    case 'browser.value': return locator(ctx.page!,p.locator).inputValue({timeout:readTimeout});
+    case 'browser.attribute': return locator(ctx.page!,p.locator).getAttribute(p.name,{timeout:readTimeout});
     case 'browser.visible': return locator(ctx.page!,p.locator).isVisible();
-    case 'browser.enabled': return locator(ctx.page!,p.locator).isEnabled({timeout:1000});
+    case 'browser.enabled': return locator(ctx.page!,p.locator).isEnabled({timeout:readTimeout});
     default: throw new Error('Unsupported observation');
   }
 }
@@ -259,10 +259,11 @@ export async function observe(ctx: Context, n: Data): Promise<void> {
     const compare = n.compare;
     const operator = ['equals','contains','matches','greater_than'].find(k => Object.hasOwn(compare,k))!;
     let actual: unknown, expected: unknown = compare[operator], issue = '';
+    const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : 5000;
     const check = async () => {
       try {
-        const evidence = n.read ? { actual: await read(ctx,n.read) } :
-          Object.fromEntries(await Promise.all(Object.entries(n.reads).map(async ([k,p]) => [k,await read(ctx,p as Data)])));
+        const evidence = n.read ? { actual: await read(ctx,n.read,readTimeout) } :
+          Object.fromEntries(await Promise.all(Object.entries(n.reads).map(async ([k,p]) => [k,await read(ctx,p as Data,readTimeout)])));
         if (compare.left && !Object.hasOwn(evidence,compare.left)) throw new Error('Unknown left evidence');
         if (compare.right && !Object.hasOwn(evidence,compare.right)) throw new Error('Unknown right evidence');
         const raw = evidence[compare.left ?? 'actual'];

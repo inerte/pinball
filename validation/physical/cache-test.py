@@ -244,3 +244,57 @@ with tempfile.TemporaryDirectory() as temporary:
     finally:
         w1.unlock()
         w2.unlock()
+
+# Verify zstd exec migration transport and file fallback for Machine.save_state / load_state.
+import qemu as qemu_module
+
+class StubMachine(qemu_module.Machine):
+    def __init__(self, use_shared_ram=False):
+        self.use_shared_ram = use_shared_ram
+        self.calls = []
+        self.on_migrate = None
+
+    def qmp(self, name, **arguments):
+        self.calls.append((name, arguments))
+        if name == "migrate" and self.on_migrate is not None:
+            self.on_migrate()
+        return {}
+
+    def wait_migration(self, action):
+        self.calls.append(("wait_migration", {"action": action}))
+        return {"status": "completed"}
+
+with tempfile.TemporaryDirectory() as temporary:
+    target = Path(temporary) / "vmstate.bin"
+
+    with patch.object(qemu_module, "USE_ZSTD_VMSTATE", True), patch.object(qemu_module, "ZSTD_BIN", "/usr/bin/zstd"):
+        machine = StubMachine(use_shared_ram=False)
+        machine.on_migrate = lambda: target.write_bytes(b"compressed")
+        machine.save_state(target)
+        migrate_args = dict(machine.calls)["migrate"]
+        channel = migrate_args["channels"][0]["addr"]
+        assert channel["transport"] == "exec", channel
+        assert channel["args"] == [
+            "/bin/sh",
+            "-c",
+            '"$1" -1 -T1 -q -f -o "$2.tmp" && mv -f "$2.tmp" "$2"',
+            "_",
+            "/usr/bin/zstd",
+            str(target),
+        ], channel
+
+        machine.calls.clear()
+        machine.load_state(target)
+        incoming = dict(machine.calls)["migrate-incoming"]["channels"][0]["addr"]
+        assert incoming == {"transport": "exec", "args": ["/usr/bin/zstd", "-d", "-q", "-c", str(target)]}, incoming
+
+    with patch.object(qemu_module, "USE_ZSTD_VMSTATE", False):
+        machine = StubMachine(use_shared_ram=False)
+        machine.save_state(target)
+        channel = dict(machine.calls)["migrate"]["channels"][0]["addr"]
+        assert channel == {"transport": "file", "filename": str(target), "offset": 0}, channel
+
+        machine.calls.clear()
+        machine.load_state(target)
+        incoming = dict(machine.calls)["migrate-incoming"]["channels"][0]["addr"]
+        assert incoming == {"transport": "file", "filename": str(target), "offset": 0}, incoming

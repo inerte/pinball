@@ -20,7 +20,9 @@ import time
 # ~6x (40.4s vs 6.8s) under dirty-page writeback, ubuntu-latest `/dev/shm` (3.9 GiB) is too
 # small for concurrent 2 GiB branch builds, and anonymous `external-v1` restores in 0.76s.
 USE_MMAP_RAM = platform.system() == "Darwin"
-SNAPSHOT_FORMAT = "mmap-v2" if USE_MMAP_RAM else "external-v1"
+ZSTD_BIN = None if USE_MMAP_RAM else shutil.which("zstd")
+USE_ZSTD_VMSTATE = ZSTD_BIN is not None
+SNAPSHOT_FORMAT = "mmap-v2" if USE_MMAP_RAM else ("zstd-v1" if USE_ZSTD_VMSTATE else "external-v1")
 
 PLATFORMS = {
     ("Darwin", "arm64"): {
@@ -260,6 +262,29 @@ class Machine:
                 capabilities=[{"capability": "x-ignore-shared", "state": True}],
             )
         self.qmp("migrate-set-parameters", **{"max-bandwidth": 0})
+        if USE_ZSTD_VMSTATE and ZSTD_BIN and not self.use_shared_ram:
+            self.qmp("migrate", channels=[{
+                "channel-type": "main",
+                "addr": {
+                    "transport": "exec",
+                    "args": [
+                        "/bin/sh",
+                        "-c",
+                        '"$1" -1 -T1 -q -f -o "$2.tmp" && mv -f "$2.tmp" "$2"',
+                        "_",
+                        ZSTD_BIN,
+                        str(path),
+                    ],
+                },
+            }])
+            self.wait_migration("save")
+            deadline = time.monotonic() + 30
+            target = Path(path)
+            while not target.is_file():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for zstd snapshot {path} to finalize")
+                time.sleep(0.01)
+            return
         self.qmp("migrate", channels=[{
             "channel-type": "main",
             "addr": {"transport": "file", "filename": str(path), "offset": 0},
@@ -272,10 +297,19 @@ class Machine:
                 "migrate-set-capabilities",
                 capabilities=[{"capability": "x-ignore-shared", "state": True}],
             )
-        self.qmp("migrate-incoming", channels=[{
-            "channel-type": "main",
-            "addr": {"transport": "file", "filename": str(path), "offset": 0},
-        }])
+        if USE_ZSTD_VMSTATE and ZSTD_BIN and not self.use_shared_ram:
+            self.qmp("migrate-incoming", channels=[{
+                "channel-type": "main",
+                "addr": {
+                    "transport": "exec",
+                    "args": [ZSTD_BIN, "-d", "-q", "-c", str(path)],
+                },
+            }])
+        else:
+            self.qmp("migrate-incoming", channels=[{
+                "channel-type": "main",
+                "addr": {"transport": "file", "filename": str(path), "offset": 0},
+            }])
         self.wait_migration("load")
 
     def shutdown(self):

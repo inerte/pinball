@@ -43,7 +43,7 @@ jobs:
       - name: Install QEMU and guest build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cpio libarchive-tools
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cpio libarchive-tools zstd
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pinball/managed-linux
