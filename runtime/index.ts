@@ -354,11 +354,11 @@ export async function physicalBranches(
     return new Error(stage + ': ' + errorDetail(cause) + tail);
   };
 
-  const reconnect = async (key: string | null): Promise<Context> => {
+  const reconnect = async (key: string | null, writableRam = false): Promise<Context> => {
     await closeBrowser();
     let endpoint;
     try {
-      endpoint = await request('boot', { key });
+      endpoint = await request('boot', { key, writable_ram: writableRam });
     } catch (error) {
       throw await startupError(key ? 'QEMU snapshot restore failed' : 'QEMU boot failed', error);
     }
@@ -535,10 +535,10 @@ export async function physicalBranches(
     }
   };
   try {
-    const restoreBranch = async (index: number): Promise<Context | undefined> => {
+    const restoreBranch = async (index: number, writableRam = false): Promise<Context | undefined> => {
       try {
         const started = performance.now();
-        const restored = await reconnect(entries[index].key);
+        const restored = await reconnect(entries[index].key, writableRam);
         await test.step('Restore cached branch ' + entries[index].name, async () => {
           await test.info().attach('restore timing', {
             body: JSON.stringify({ duration_ms: performance.now() - started }),
@@ -585,7 +585,7 @@ export async function physicalBranches(
         }
         if (!ctx) {
           if (i > 0) {
-            ctx = await restoreBranch(i - 1);
+            ctx = await restoreBranch(i - 1, true);
             if (!ctx) {
               await closeBrowser();
               await request('unlock');
@@ -593,7 +593,7 @@ export async function physicalBranches(
               break;
             }
           } else {
-            ctx = await reconnect(null);
+            ctx = await reconnect(null, true);
           }
         }
         const estimate = await request('estimate', { key: entries[i].key });
@@ -662,7 +662,7 @@ export async function physicalBranches(
       }
       if (restart) continue;
       if (branches.length > 0 && !ctx) {
-        ctx = await restoreBranch(branches.length - 1);
+        ctx = await restoreBranch(branches.length - 1, false);
         if (!ctx) {
           await closeBrowser();
           await request('unlock');
@@ -672,7 +672,7 @@ export async function physicalBranches(
       break;
     }
     await request('unlock');
-    const active = ctx ?? await reconnect(null);
+    const active = ctx ?? await reconnect(null, false);
     await setMockScope(active, {
       kind: 'test',
       scenario: options.name ?? test.info().title,

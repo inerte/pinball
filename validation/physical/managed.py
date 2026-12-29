@@ -99,13 +99,33 @@ def check_branching(scratch):
             ), f"Redundant consecutive restore in {case['title']}: {branch_steps}"
     print(f"managed branching cold: {elapsed:.2f}s (created={created}, tests={len(cases)})", flush=True)
 
+    # Confirm x-ignore-shared mmap-v2 format: tiny vmstate.bin and immutable ram.bin across concurrent warm runs.
+    import hashlib
+    ram_hashes = {}
+    for vmstate_path in sorted((project / "cache").rglob("vmstate.bin")):
+        assert vmstate_path.stat().st_size < 50 * 1024 * 1024, (vmstate_path, vmstate_path.stat().st_size)
+        ram_path = vmstate_path.with_name("ram.bin")
+        assert ram_path.is_file(), f"Missing ram.bin beside {vmstate_path}"
+        h = hashlib.sha256()
+        with ram_path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        ram_hashes[ram_path] = h.hexdigest()
+    assert len(ram_hashes) == 4, f"Expected 4 cached ram.bin files, got {len(ram_hashes)}"
+
     elapsed, out = run_cli(project, "run", "--json", "--", "--workers=2")
     cases = [e for e in events(out) if e.get("type") == "test"]
     assert len(cases) == 6 and all(c["status"] == "passed" for c in cases), cases
     steps = [s["title"] for c in cases for s in c["steps"]]
     assert sum(s.startswith("Create snapshot") for s in steps) == 0
     assert sum(s.startswith("Restore cached branch") for s in steps) == 6
-    print(f"managed branching warm: {elapsed:.2f}s (restored=6, tests={len(cases)})", flush=True)
+    for ram_path, expected_hash in ram_hashes.items():
+        h = hashlib.sha256()
+        with ram_path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        assert h.hexdigest() == expected_hash, f"Cached ram.bin mutated during concurrent leaf restores: {ram_path}"
+    print(f"managed branching warm: {elapsed:.2f}s (restored=6, tests={len(cases)}, ram.bin immutable)", flush=True)
 
     # Browser observation primitives + multi-device CDP emulation + CDP file upload.
     fixtures = project / "fixtures"

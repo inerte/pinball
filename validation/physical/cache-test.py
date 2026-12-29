@@ -120,26 +120,36 @@ with tempfile.TemporaryDirectory() as temporary:
     ext_artifact.mkdir()
     ext_disk = ext_artifact / "disk.qcow2"
     ext_vmstate = ext_artifact / "vmstate.bin"
+    ext_ram = ext_artifact / "ram.bin"
     ext_disk.write_bytes(b"overlay")
     ext_vmstate.write_bytes(b"x" * 4096)
+    ext_ram.write_bytes(b"r" * 8192)
     (ext_artifact / "metadata.json").write_text(json.dumps({
         "key": ext_key, "name": "External", "format": SNAPSHOT_FORMAT,
     }))
     ext_config = {"cache": temporary, "max_cache_gib": 1}
-    with patch("qemu.vm_state_bytes", side_effect=AssertionError("External snapshots must read vmstate.bin size directly")):
+    with patch("qemu.vm_state_bytes", side_effect=AssertionError("External snapshots must read vmstate.bin/ram.bin sizes directly")):
         ext_item, = manage(ext_config, "list", "")
-    expected_bytes = ext_disk.stat().st_blocks * 512 + ext_vmstate.stat().st_blocks * 512
+    expected_bytes = (
+        ext_disk.stat().st_blocks * 512
+        + ext_vmstate.stat().st_blocks * 512
+        + ext_ram.stat().st_blocks * 512
+    )
     assert ext_item["allocated_bytes"] == expected_bytes and ext_item["accounted_bytes"] == expected_bytes
-    assert ext_item["vm_state_bytes"] == 4096
+    assert ext_item["vm_state_bytes"] == 4096 + 8192
 
     ver_worker = Worker.__new__(Worker)
     ver_worker.run_id = temporary
-    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")
-    ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef")
-    assert ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")
-    assert not ver_worker.is_verified(ext_key, ext_vmstate, "cafebabe")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
+    ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
+    assert ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "cafebabe", ext_ram, "feedface")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "bad00000")
+    ext_ram.write_bytes(b"s" * 16384)
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
+    ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
     ext_vmstate.write_bytes(b"y" * 8192)
-    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
 
 # Verify shared ancestor locking, sibling parallelism, build coalescing, and invalidation upgrade.
 import threading
@@ -162,6 +172,7 @@ def write_snapshot(cache_dir, key, name):
     artifact.mkdir(parents=True, exist_ok=True)
     (artifact / "disk.qcow2").write_bytes(b"disk")
     (artifact / "vmstate.bin").write_bytes(b"vmstate")
+    (artifact / "ram.bin").write_bytes(b"ram")
     (artifact / "metadata.json").write_text(json.dumps({
         "key": key, "name": name, "format": SNAPSHOT_FORMAT,
     }))

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-SNAPSHOT_FORMAT = "external-v1"
+SNAPSHOT_FORMAT = "mmap-v2"
 
 PLATFORMS = {
     ("Darwin", "arm64"): {
@@ -116,8 +116,34 @@ def rebase_overlay(image, base_disk):
     )
 
 
+def clone_file(source, destination):
+    system = platform.system()
+    if system == "Darwin":
+        result = subprocess.run(["cp", "-c", str(source), str(destination)], capture_output=True)
+        if result.returncode == 0:
+            return
+    elif system == "Linux":
+        result = subprocess.run(
+            ["cp", "--reflink=auto", "--sparse=always", str(source), str(destination)],
+            capture_output=True,
+        )
+        if result.returncode == 0:
+            return
+    shutil.copyfile(source, destination)
+
+
 class Machine:
-    def __init__(self, stack, config, image, control_dir, incoming=False, mock_data_port=None):
+    def __init__(
+        self,
+        stack,
+        config,
+        image,
+        control_dir,
+        incoming=False,
+        mock_data_port=None,
+        ram_path=None,
+        ram_share=False,
+    ):
         qmp = Path(control_dir) / "qmp"
         services = {"cdp": config["cdp_port"], "http": config["app_port"]}
         if config.get("guest_adapter_port") is not None:
@@ -145,10 +171,21 @@ class Machine:
             net_options.append(f"guestfwd=tcp:{guest_host}:{guest_port}-cmd:{bridge_cmd}")
         forwards = ",".join(net_options)
         host_info = host_platform()
+        machine_args = list(host_info["machine_args"])
+        ram_args = []
+        self.use_shared_ram = ram_path is not None
+        if ram_path is not None:
+            idx = machine_args.index("-machine") + 1
+            machine_args[idx] = f"{machine_args[idx]},memory-backend=mem0"
+            share_mode = "on" if ram_share else "off"
+            ram_args = [
+                "-object",
+                f"memory-backend-file,id=mem0,size={config['memory_mib']}M,mem-path={ram_path},share={share_mode}",
+            ]
         log = stack.enter_context(tempfile.TemporaryFile())
         self.process = subprocess.Popen([
-            host_info["qemu_bin"], *host_info["machine_args"],
-            "-m", str(config["memory_mib"]), "-smp", str(config["cpus"]),
+            host_info["qemu_bin"], *machine_args,
+            "-m", str(config["memory_mib"]), *ram_args, "-smp", str(config["cpus"]),
             "-display", "none", "-serial", f"file:{control_dir}/serial",
             *(["-incoming", "defer"] if incoming else ["-S"]),
             "-kernel", config["kernel"],
@@ -211,6 +248,11 @@ class Machine:
 
     def save_state(self, path):
         self.qmp("stop")
+        if self.use_shared_ram:
+            self.qmp(
+                "migrate-set-capabilities",
+                capabilities=[{"capability": "x-ignore-shared", "state": True}],
+            )
         self.qmp("migrate-set-parameters", **{"max-bandwidth": 0})
         self.qmp("migrate", channels=[{
             "channel-type": "main",
@@ -219,6 +261,11 @@ class Machine:
         self.wait_migration("save")
 
     def load_state(self, path):
+        if self.use_shared_ram:
+            self.qmp(
+                "migrate-set-capabilities",
+                capabilities=[{"capability": "x-ignore-shared", "state": True}],
+            )
         self.qmp("migrate-incoming", channels=[{
             "channel-type": "main",
             "addr": {"transport": "file", "filename": str(path), "offset": 0},
@@ -287,6 +334,8 @@ class Worker:
         self.lock_modes = {}
         self.entries = {}
         self.booted_key = None
+        self.ram_path = None
+        self.writable_ram = False
         self.active_lock = None
         self.slot = None
         self.run_id = config["run_id"]
@@ -318,6 +367,8 @@ class Worker:
                 pass
             self.active_lock = None
         self.booted_key = None
+        self.ram_path = None
+        self.writable_ram = False
 
     def validate_key(self, key):
         if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
@@ -332,6 +383,7 @@ class Worker:
                 and metadata.get("format") == SNAPSHOT_FORMAT
                 and (artifact / "disk.qcow2").is_file()
                 and (artifact / "vmstate.bin").is_file()
+                and (artifact / "ram.bin").is_file()
             )
         except (OSError, ValueError, KeyError):
             return False
@@ -475,18 +527,24 @@ class Worker:
         info = path.stat()
         return {"ino": info.st_ino, "mtime_ns": info.st_mtime_ns, "size": info.st_size}
 
-    def mark_verified(self, key, vmstate, expected_sha256):
+    def mark_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None):
         marker = self.verification_path(key)
         temp = marker.with_suffix(f".{os.getpid()}.tmp")
-        temp.write_text(json.dumps({"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}))
+        payload = {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
+        if ram is not None:
+            payload["ram"] = {"sha256": expected_ram, **self.vmstate_fingerprint(ram)}
+        temp.write_text(json.dumps(payload))
         temp.replace(marker)
 
-    def is_verified(self, key, vmstate, expected_sha256):
+    def is_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None):
         try:
             recorded = json.loads(self.verification_path(key).read_text())
         except (OSError, ValueError):
             return False
-        return recorded == {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
+        expected = {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
+        if ram is not None:
+            expected["ram"] = {"sha256": expected_ram, **self.vmstate_fingerprint(ram)}
+        return recorded == expected
 
     def reserve_slot(self):
         if self.slot is not None:
@@ -516,36 +574,53 @@ class Worker:
         except OSError:
             return ""
 
-    def boot(self, key):
+    def boot(self, key, writable_ram=False):
         self.failed_serial = ""
         self.serial_path = None
         self.reserve_slot()
         self.stop()
         self.validate_space()
         guest = ExitStack()
+        ram_path = None
+        ram_share = False
         try:
+            guest_dir = Path(guest.enter_context(leased_directory(self.cache, "guest-")))
+            image = guest_dir / "disk.qcow2"
             if key is None:
                 backing = Path(self.config["disk"])
                 vmstate = None
+                if writable_ram:
+                    ram_path = guest_dir / "ram.bin"
+                    ram_share = True
             else:
                 artifact = self.cache / key
                 backing = artifact / "disk.qcow2"
                 vmstate = artifact / "vmstate.bin"
+                artifact_ram = artifact / "ram.bin"
                 metadata = json.loads((artifact / "metadata.json").read_text())
                 expected_vmstate = metadata.get("vmstate_sha256")
+                expected_ram = metadata.get("ram_sha256")
                 if (
                     metadata.get("key") != key
                     or metadata.get("format") != SNAPSHOT_FORMAT
                     or metadata.get("sha256") != digest(backing)
                     or not vmstate.is_file()
+                    or not artifact_ram.is_file()
                     or not expected_vmstate
+                    or not expected_ram
                 ):
                     raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                if not self.is_verified(key, vmstate, expected_vmstate):
-                    if expected_vmstate != digest(vmstate):
+                if not self.is_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram):
+                    if expected_vmstate != digest(vmstate) or expected_ram != digest(artifact_ram):
                         raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                    self.mark_verified(key, vmstate, expected_vmstate)
-            image = guest.enter_context(leased_directory(self.cache, "guest-")) / "disk.qcow2"
+                    self.mark_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram)
+                if writable_ram:
+                    ram_path = guest_dir / "ram.bin"
+                    clone_file(artifact_ram, ram_path)
+                    ram_share = True
+                else:
+                    ram_path = artifact_ram
+                    ram_share = False
             create_overlay(backing, image)
             control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
             self.serial_path = control_dir / "serial"
@@ -557,6 +632,8 @@ class Worker:
                 control_dir,
                 incoming=(vmstate is not None),
                 mock_data_port=mock_data_port,
+                ram_path=ram_path,
+                ram_share=ram_share,
             )
             if vmstate is not None:
                 self.machine.load_state(vmstate)
@@ -569,6 +646,8 @@ class Worker:
         self.loaded_snapshot = key is not None
         self.booted_key = key
         self.image = image
+        self.ram_path = ram_path
+        self.writable_ram = bool(writable_ram)
         self.guest = guest
         endpoints = {name: f"http://127.0.0.1:{port}" for name, port in self.machine.ports.items()}
         if self.mock_server is not None:
@@ -600,8 +679,13 @@ class Worker:
         }
 
     def save(self, key):
-        if self.lock_modes.get(key) != "ex" or self.guest is None:
-            raise ValueError("Snapshot creation requires its exclusive lock and an active guest")
+        if (
+            self.lock_modes.get(key) != "ex"
+            or self.guest is None
+            or not self.writable_ram
+            or self.ram_path is None
+        ):
+            raise ValueError("Snapshot creation requires its exclusive lock and an active guest with writable RAM")
         self.validate_space()
         metadata = dict(self.entries[key])
         metadata["format"] = SNAPSHOT_FORMAT
@@ -617,17 +701,30 @@ class Worker:
                 if self.loaded_snapshot:
                     rebase_overlay(self.image, self.config["disk"])
                 disk = pending / "disk.qcow2"
+                ram = pending / "ram.bin"
                 self.image.rename(disk)
+                self.ram_path.rename(ram)
                 self.stop()
                 metadata["sha256"] = digest(disk)
                 metadata["vmstate_sha256"] = digest(vmstate)
-                metadata["allocated_bytes"] = disk.stat().st_blocks * 512 + vmstate.stat().st_blocks * 512
-                metadata["vm_state_bytes"] = vmstate.stat().st_size
+                metadata["ram_sha256"] = digest(ram)
+                metadata["allocated_bytes"] = (
+                    disk.stat().st_blocks * 512
+                    + vmstate.stat().st_blocks * 512
+                    + ram.stat().st_blocks * 512
+                )
+                metadata["vm_state_bytes"] = vmstate.stat().st_size + ram.stat().st_size
                 # Serialize quota checks and publication across independent branches.
                 with (self.cache / "quota.lock").open("a") as quota:
                     fcntl.flock(quota, fcntl.LOCK_EX)
                     self.publish(artifact, pending, metadata)
-                    self.mark_verified(key, artifact / "vmstate.bin", metadata["vmstate_sha256"])
+                    self.mark_verified(
+                        key,
+                        artifact / "vmstate.bin",
+                        metadata["vmstate_sha256"],
+                        artifact / "ram.bin",
+                        metadata["ram_sha256"],
+                    )
                 self.acquire_lock(key, metadata["name"], exclusive=False)
         finally:
             self.stop()
@@ -646,7 +743,7 @@ class Worker:
             )
         manifest = pending / "metadata.json"
         manifest.write_text(json.dumps(metadata, sort_keys=True))
-        for path in (pending / "disk.qcow2", pending / "vmstate.bin", manifest, pending):
+        for path in (pending / "disk.qcow2", pending / "vmstate.bin", pending / "ram.bin", manifest, pending):
             if not path.exists():
                 continue
             with path.open("rb") if path.is_file() else directory_handle(path) as stream:
@@ -736,12 +833,15 @@ def inventory(cache, include_vm_state=False):
                 continue
             image = path / "disk.qcow2"
             vmstate = path / "vmstate.bin"
-            metadata["allocated_bytes"] = image.stat().st_blocks * 512 + (
-                vmstate.stat().st_blocks * 512 if vmstate.is_file() else 0
+            ram = path / "ram.bin"
+            metadata["allocated_bytes"] = (
+                image.stat().st_blocks * 512
+                + (vmstate.stat().st_blocks * 512 if vmstate.is_file() else 0)
+                + (ram.stat().st_blocks * 512 if ram.is_file() else 0)
             )
             metadata["accounted_bytes"] = metadata["allocated_bytes"]
             if vmstate.is_file():
-                metadata["vm_state_bytes"] = vmstate.stat().st_size
+                metadata["vm_state_bytes"] = vmstate.stat().st_size + (ram.stat().st_size if ram.is_file() else 0)
             elif include_vm_state and metadata.get("vm_state_bytes") is None:
                 metadata["vm_state_bytes"] = vm_state_bytes(image)
             entries.append(metadata)
@@ -822,7 +922,7 @@ def main(config):
                 elif command == "estimate":
                     result = worker.estimate(message["key"])
                 elif command == "boot":
-                    result = worker.boot(message.get("key"))
+                    result = worker.boot(message.get("key"), writable_ram=bool(message.get("writable_ram", False)))
                 elif command == "guest-exit":
                     result = worker.machine.process.poll()
                 elif command == "serial-tail":
