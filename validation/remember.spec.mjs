@@ -29,10 +29,33 @@ test('capture immutable scalars once and bind them without reinterpreting text',
     assert.throws(() => new ScenarioValues().bind(args), /PINBALL_FAILURE/);
     await assert.rejects(capture('id'), /already defined/);
     assert.equal(reads, 5);
-    await assert.rejects(capture('absent'), /failed to read/);
+    await assert.rejects(capture('absent'), /failed to read item.*JSON field is missing/s);
     await assert.rejects(capture('missing'), /expected a string, number or boolean/);
     await assert.rejects(capture('items'), /expected a string, number or boolean/);
   } finally {
     server.close();
   }
+});
+
+test('remember uses the single-read timeout and keeps sanitized locator errors', async () => {
+  const timeouts = [];
+  // Inspect locator options without relying on host timing or a browser installation.
+  const page = { getByTestId: () => ({
+    innerText: async ({ timeout }) => {
+      timeouts.push(timeout);
+      throw new Error('Locator timed out at https://example.test/item?token=private#fragment');
+    },
+  }) };
+  const values = new ScenarioValues();
+  for (const timeout of [undefined, 2500]) {
+    await assert.rejects(values.remember({ page }, {
+      as: 'title', phrase: 'item title', id: 'title',
+      read: { op: 'browser.text', locator: { testid: 'title' }, timeout },
+    }), error => {
+      assert.match(error.message, /Locator timed out at https:\/\/example\.test\/item/);
+      assert.doesNotMatch(error.message, /token|private|fragment/);
+      return true;
+    });
+  }
+  assert.deepEqual(timeouts, [5000, 2500]);
 });

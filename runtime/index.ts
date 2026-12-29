@@ -203,7 +203,7 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   });
 }
 
-async function read(ctx: Context, p: Data, readTimeout = 1000): Promise<unknown> {
+async function read(ctx: Context, p: Data, readTimeout = 5000): Promise<unknown> {
   switch (p.op) {
     case 'http.read': return http(ctx,p,true);
     case 'sqlite.read': return sqlite(ctx,p);
@@ -274,9 +274,9 @@ export class ScenarioValues {
       const primitive = this.bind(n.read);
       let value: unknown;
       try {
-        value = await read(ctx, primitive);
-      } catch {
-        throw new Error(failure + ': failed to read ' + n.id + ' (' + location(n.source) + ')');
+        value = await read(ctx, primitive, primitive.timeout);
+      } catch (error) {
+        throw new Error(failure + ': failed to read ' + n.id + ' (' + location(n.source) + ')\n' + errorDetail(error));
       }
       if (typeof value !== 'string' && typeof value !== 'boolean' &&
           !(typeof value === 'number' && Number.isFinite(value))) {
@@ -325,7 +325,7 @@ export async function observe(ctx: Context, n: Data): Promise<void> {
     const compare = n.compare;
     const operator = ['equals','contains','matches','greater_than'].find(k => Object.hasOwn(compare,k))!;
     let actual: unknown, expected: unknown = compare[operator], issue = '';
-    const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : 5000;
+    const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : undefined;
     const check = async () => {
       try {
         const evidence = n.read ? { actual: await read(ctx,n.read,readTimeout) } :
