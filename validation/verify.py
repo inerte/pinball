@@ -489,4 +489,14 @@ steps = [{ op = "browser.upload", locator = { css = "input[type=\\"file\\"]" }, 
         used_branches = {a for t in part["tests"] for a in t["ancestors"]}
         assert set(part["branches"].keys()) == used_branches, (part["branches"].keys(), used_branches)
 
+    # Reject non-boolean share_snapshots_across_devices.
+    bad_share = scratch / "bad-share"
+    shutil.copytree(branching, bad_share, ignore=shutil.ignore_patterns(".pinball", ".behavior", "node_modules"))
+    (bad_share / "pinball.toml").write_text(
+        '[matrix]\ndevice = ["Desktop Chrome"]\n'
+        '[environment.qemu]\nmanaged_image = ".pinball/guest"\napp_port = 8080\nready_path = "/health"\n'
+        'fingerprint_inputs = ["app.mjs"]\nshare_snapshots_across_devices = "yes"\n'
+    )
+    assert "share_snapshots_across_devices must be a boolean" in run(bad_share, "check", code=2)
+
 print("Validated examples, snapshot-only configs, CLI selection, mock server, compiler rejections, cache pruning, and external package adoption.")

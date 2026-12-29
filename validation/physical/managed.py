@@ -242,6 +242,43 @@ steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-
     assert any(path.endswith(".png") for path in failed_test["attachments"]), failed_test
     print("managed branching primitives, devices, nav diagnostics, and screenshot artifact passed", flush=True)
 
+    # Verify share_snapshots_across_devices reuses VM snapshots across Desktop Chrome and iPhone 15.
+    (project / "pinball.toml").write_text(
+        '[matrix]\ndevice = ["Desktop Chrome", "iPhone 15"]\n'
+        '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\n'
+        'fingerprint_inputs = ["payload"]\ncache = "cache-shared"\nmax_cache_gib = 12\n'
+        'share_snapshots_across_devices = true\n'
+    )
+    (project / "semantics/shared-nav.toml").write_text("""
+[[operation]]
+id = "open-memory-page"
+kind = "action"
+phrase = "I open the memory page"
+steps = [{ op = "browser.goto", path = "/memory" }]
+""")
+    (project / "tests/shared-devices.pinball").write_text("""test "Shared desktop viewport"
+from "Memory created"
+matrix
+  device
+    "Desktop Chrome"
+do I open the memory page
+expect The viewport width is 1280
+
+test "Shared mobile viewport"
+from "Memory created"
+matrix
+  device
+    "iPhone 15"
+do I open the memory page
+expect The viewport width is 393
+""")
+    elapsed, out = run_cli(project, "run", "tests/shared-devices.pinball", "--json", "--", "--workers=2")
+    shared_cases = [e for e in events(out) if e.get("type") == "test"]
+    assert len(shared_cases) == 2 and all(c["status"] == "passed" for c in shared_cases), shared_cases
+    shared_created = sum(s["title"].startswith("Create snapshot") for c in shared_cases for s in c["steps"])
+    assert shared_created == 3, f"Expected 3 shared snapshots across 2 devices, got {shared_created}"
+    print(f"managed shared-device snapshots: {elapsed:.2f}s (created={shared_created}, devices=2)", flush=True)
+
 
 def check_tasks(scratch):
     project = scratch / "tasks"
