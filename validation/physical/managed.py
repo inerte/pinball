@@ -86,6 +86,17 @@ def check_branching(scratch):
     steps = [s["title"] for c in cases for s in c["steps"]]
     created = sum(s.startswith("Create snapshot") for s in steps)
     assert created == 4, f"Expected 4 snapshots on cold branching run, got {created}"
+    for case in cases:
+        branch_steps = [
+            s["title"]
+            for s in case["steps"]
+            if s["title"].startswith(("Restore cached branch", "Create snapshot"))
+        ]
+        for prev, curr in zip(branch_steps, branch_steps[1:]):
+            assert not (
+                prev.startswith("Restore cached branch")
+                and curr.startswith("Restore cached branch")
+            ), f"Redundant consecutive restore in {case['title']}: {branch_steps}"
     print(f"managed branching cold: {elapsed:.2f}s (created={created}, tests={len(cases)})", flush=True)
 
     elapsed, out = run_cli(project, "run", "--json", "--", "--workers=2")

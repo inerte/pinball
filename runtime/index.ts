@@ -535,128 +535,141 @@ export async function physicalBranches(
     }
   };
   try {
-    const lookup = await request('lookup', { entries });
-    if (lookup.failure) {
-      test.info().annotations.push({ type: 'pinball-blocked', description: lookup.failure });
-      test.skip(true, 'Blocked by failed branch ' + lookup.failure);
-      return;
-    }
-    let ctx: Context | undefined;
-    let start = -1;
-    const invalidated = new Set<string>();
-    for (let i = entries.length - 1; i >= 0; i--) {
-      if (!lookup.hits.includes(entries[i].key)) continue;
+    const restoreBranch = async (index: number): Promise<Context | undefined> => {
       try {
         const started = performance.now();
-        ctx = await reconnect(entries[i].key);
-        await test.step('Restore cached branch ' + entries[i].name, async () => {
+        const restored = await reconnect(entries[index].key);
+        await test.step('Restore cached branch ' + entries[index].name, async () => {
           await test.info().attach('restore timing', {
             body: JSON.stringify({ duration_ms: performance.now() - started }),
             contentType: 'application/json',
           });
         });
-        start = i;
-        break;
+        return restored;
       } catch {
-        invalidated.add(entries[i].key);
-        await test.step('Invalidated cached branch ' + entries[i].name, async () => {});
+        invalidated.add(entries[index].key);
+        await test.step('Invalidated cached branch ' + entries[index].name, async () => {});
+        return undefined;
       }
-    }
-    for (let i = start + 1; i < branches.length; i++) {
-      let lockState = await request('lock_build', {
-        entry: { ...entries[i], invalidated: invalidated.has(entries[i].key) },
-      });
-      if (lockState.status === 'failed') {
-        test.info().annotations.push({ type: 'pinball-blocked', description: lockState.failure });
-        test.skip(true, 'Blocked by failed branch ' + lockState.failure);
+    };
+    let ctx: Context | undefined;
+    const invalidated = new Set<string>();
+    while (true) {
+      const lookup = await request('lookup', { entries });
+      if (lookup.failure) {
+        test.info().annotations.push({ type: 'pinball-blocked', description: lookup.failure });
+        test.skip(true, 'Blocked by failed branch ' + lookup.failure);
         return;
       }
-      if (lockState.status === 'hit') {
-        try {
-          const started = performance.now();
-          ctx = await reconnect(entries[i].key);
-          await test.step('Restore cached branch ' + entries[i].name, async () => {
-            await test.info().attach('restore timing', {
-              body: JSON.stringify({ duration_ms: performance.now() - started }),
-              contentType: 'application/json',
-            });
-          });
-          continue;
-        } catch {
-          ctx = undefined;
-          await test.step('Invalidated cached branch ' + entries[i].name, async () => {});
-          lockState = await request('lock_build', {
-            entry: { ...entries[i], invalidated: true },
-          });
-          if (lockState.status === 'failed') {
-            test.info().annotations.push({ type: 'pinball-blocked', description: lockState.failure });
-            test.skip(true, 'Blocked by failed branch ' + lockState.failure);
-            return;
-          }
+      let deepest = -1;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (lookup.hits.includes(entries[i].key) && !invalidated.has(entries[i].key)) {
+          deepest = i;
+          break;
         }
       }
-      const estimate = await request('estimate', { key: entries[i].key });
-      if (estimate.estimated_bytes !== null) {
-        const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(2) + ' GiB';
-        const warning = estimate.estimated_bytes > estimate.remaining_quota_bytes
-          ? ' may exceed quota'
-          : '';
-        await test.step(redact(
-          'Snapshot estimate for ' + branches[i].name + warning + ': ' + gib(estimate.estimated_bytes)
-          + ' based on ' + estimate.basis + ', ' + gib(estimate.remaining_quota_bytes) + ' available (advisory)'
-        ), async () => {});
-      }
-      ctx ??= await reconnect(i > 0 ? entries[i - 1].key : null);
-      try {
-        const active = ctx;
-        await test.step('Create snapshot ' + branches[i].name, async () => {
-          await setMockScope(active, {
-            kind: 'branch',
-            scenario: branches[i].name,
-            source: branches[i].source,
-            cassette: branches[i].cassette,
-          });
-          let flushed: Data | undefined;
-          let runError: unknown;
-          try {
-            await branches[i].run(active);
-          } catch (error) {
-            runError = error;
-          } finally {
-            flushed = await flushMockScope(active).catch(() => undefined);
-          }
-          if (runError !== undefined) {
-            throw appendMockDiagnostics(runError, flushed);
-          }
-          if ((flushed?.transport_errors as string[] | undefined)?.length) {
-            throw new Error('Mock upstream error: ' + (flushed!.transport_errors as string[]).join('; '));
-          }
-          if (config.quiesce_path) {
-            const response = active.page
-              ? await active.page.request.post(active.httpURL + config.quiesce_path, {
-                  timeout: config.timeout_seconds * 1000, maxRedirects: 0,
-                })
-              : await fetch(active.httpURL + config.quiesce_path, {
-                  method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(config.timeout_seconds * 1000),
-                });
-            try {
-              const ok = typeof response.ok === 'function' ? response.ok() : response.ok;
-              if (!ok) throw new Error('Guest rejected snapshot preparation');
-            } finally {
-              if ('dispose' in response) await response.dispose();
-            }
-          }
-          await closeBrowser();
-          await request('save', { key: entries[i].key });
+      let restart = false;
+      for (let i = deepest + 1; i < branches.length; i++) {
+        const lockState = await request('lock_build', {
+          entry: { ...entries[i], invalidated: invalidated.has(entries[i].key) },
         });
-      } catch (error) {
-        await captureFailure(ctx);
-        if (error instanceof Error && error.message.includes('PINBALL_FAILURE:')) {
-          await request('failed', entries[i]);
+        if (lockState.status === 'failed') {
+          test.info().annotations.push({ type: 'pinball-blocked', description: lockState.failure });
+          test.skip(true, 'Blocked by failed branch ' + lockState.failure);
+          return;
         }
-        throw error;
+        if (lockState.status === 'hit') {
+          deepest = i;
+          ctx = undefined;
+          continue;
+        }
+        if (!ctx) {
+          if (i > 0) {
+            ctx = await restoreBranch(i - 1);
+            if (!ctx) {
+              await closeBrowser();
+              await request('unlock');
+              restart = true;
+              break;
+            }
+          } else {
+            ctx = await reconnect(null);
+          }
+        }
+        const estimate = await request('estimate', { key: entries[i].key });
+        if (estimate.estimated_bytes !== null) {
+          const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(2) + ' GiB';
+          const warning = estimate.estimated_bytes > estimate.remaining_quota_bytes
+            ? ' may exceed quota'
+            : '';
+          await test.step(redact(
+            'Snapshot estimate for ' + branches[i].name + warning + ': ' + gib(estimate.estimated_bytes)
+            + ' based on ' + estimate.basis + ', ' + gib(estimate.remaining_quota_bytes) + ' available (advisory)'
+          ), async () => {});
+        }
+        try {
+          const active = ctx;
+          await test.step('Create snapshot ' + branches[i].name, async () => {
+            await setMockScope(active, {
+              kind: 'branch',
+              scenario: branches[i].name,
+              source: branches[i].source,
+              cassette: branches[i].cassette,
+            });
+            let flushed: Data | undefined;
+            let runError: unknown;
+            try {
+              await branches[i].run(active);
+            } catch (error) {
+              runError = error;
+            } finally {
+              flushed = await flushMockScope(active).catch(() => undefined);
+            }
+            if (runError !== undefined) {
+              throw appendMockDiagnostics(runError, flushed);
+            }
+            if ((flushed?.transport_errors as string[] | undefined)?.length) {
+              throw new Error('Mock upstream error: ' + (flushed!.transport_errors as string[]).join('; '));
+            }
+            if (config.quiesce_path) {
+              const response = active.page
+                ? await active.page.request.post(active.httpURL + config.quiesce_path, {
+                    timeout: config.timeout_seconds * 1000, maxRedirects: 0,
+                  })
+                : await fetch(active.httpURL + config.quiesce_path, {
+                    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(config.timeout_seconds * 1000),
+                  });
+              try {
+                const ok = typeof response.ok === 'function' ? response.ok() : response.ok;
+                if (!ok) throw new Error('Guest rejected snapshot preparation');
+              } finally {
+                if ('dispose' in response) await response.dispose();
+              }
+            }
+            await closeBrowser();
+            await request('save', { key: entries[i].key });
+          });
+        } catch (error) {
+          await captureFailure(ctx);
+          if (error instanceof Error && error.message.includes('PINBALL_FAILURE:')) {
+            await request('failed', entries[i]);
+          }
+          throw error;
+        }
+        invalidated.delete(entries[i].key);
+        deepest = i;
+        ctx = undefined;
       }
-      ctx = await reconnect(entries[i].key);
+      if (restart) continue;
+      if (branches.length > 0 && !ctx) {
+        ctx = await restoreBranch(branches.length - 1);
+        if (!ctx) {
+          await closeBrowser();
+          await request('unlock');
+          continue;
+        }
+      }
+      break;
     }
     await request('unlock');
     const active = ctx ?? await reconnect(null);
