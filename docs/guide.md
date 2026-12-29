@@ -186,6 +186,22 @@ Observations use read capabilities. SQLite also enforces a read-only
 connection and authorizer. HTTP observation endpoints must honor GET/HEAD
 semantics on the server. Guest images are trusted application code.
 
+## Keep the vocabulary small
+
+Compilation checks all tests and branches, even when you select one file,
+test, device or shard. Calls count transitively, including state checks and
+values captured with `remember`. A broken phrase in another file can therefore
+block a focused run. Use `pinball vocabulary` to look up definitions while
+fixing these errors.
+
+| Error | What to change |
+| --- | --- |
+| `UNUSED_OPERATION` | Use the public operation in a test, branch or reachable composition, or remove it. |
+| `UNREACHABLE_OPERATION` | Remove a private helper that no test or branch reaches, even through other helpers. |
+| `UNUSED_PARAMETER` | Use the parameter in the implementation or remove it from the declaration and phrase. |
+| `DUPLICATE_IMPLEMENTATION` | Reuse the existing operation or give distinct claims distinct evidence. Pinball compares parsed definitions excluding only ID and phrase. Parameter names and types, literals and step order matter. |
+| `REDUNDANT_WRAPPER` | Remove a single same-kind call forwarding every parameter unchanged, even under new names. A call that binds a constant, performs another step or changes kind can stay. |
+
 ## Diagnose a failure
 
 Use `pinball vocabulary <query>` and `pinball vocabulary --used-by <id>`

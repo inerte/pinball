@@ -53,6 +53,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Vocabulary {
     entries: BTreeMap<String, Entry>,
+    unused_parameters: BTreeMap<String, Vec<String>>,
     types: BTreeMap<String, Type>,
 }
 
@@ -143,6 +144,86 @@ fn allowed(kind: &str, primitive: &str) -> bool {
 }
 
 impl Vocabulary {
+    pub fn check_operations(&self, used: &BTreeSet<String>) -> Result<()> {
+        let mut entries: Vec<_> = self.entries.values().collect();
+        entries.sort_by_key(|e| (&e.source.file, e.source.start));
+        let mut originals = BTreeMap::new();
+        let mut issues = vec![];
+        for entry in entries {
+            let def = &entry.def;
+            let label = format!("{}: {}", entry.source, def.id);
+            // Keep types, literals and execution order in the signature.
+            let mut body = serde_json::to_value(def)?;
+            let fields = body.as_object_mut().unwrap();
+            fields.remove("id");
+            fields.remove("phrase");
+            let first = originals.entry(body.to_string()).or_insert(entry);
+            if first.def.id != def.id {
+                issues.push((
+                    "DUPLICATE_IMPLEMENTATION",
+                    format!(
+                        "{label} duplicates {} at {}. Reuse {}",
+                        first.def.id, first.source, first.def.id
+                    ),
+                ));
+            }
+            if let Some(names) = self.unused_parameters.get(&def.id) {
+                for name in names {
+                    issues.push((
+                        "UNUSED_PARAMETER",
+                        format!("{label} never uses parameter {name}"),
+                    ));
+                }
+            }
+            let calls = if def.steps.is_empty() {
+                &def.checks
+            } else {
+                &def.steps
+            };
+            if let [call] = calls.as_slice()
+                && let Some(id) = call["call"].as_str()
+                && self.entries[id].def.kind == def.kind
+                && self.entries[id].def.params.len() == def.params.len()
+                && def.params.keys().all(|name| {
+                    self.entries[id]
+                        .def
+                        .params
+                        .keys()
+                        .any(|key| call[key] == format!("{{{name}}}"))
+                })
+            {
+                issues.push((
+                    "REDUNDANT_WRAPPER",
+                    format!(
+                        "{label} only forwards to {id}. Use {id} directly or move the phrase there"
+                    ),
+                ));
+            }
+            if !used.contains(&def.id) {
+                let code = if def.phrase.is_some() {
+                    "UNUSED_OPERATION"
+                } else {
+                    "UNREACHABLE_OPERATION"
+                };
+                issues.push((
+                    code,
+                    format!("{label} is never reached from a test or branch"),
+                ));
+            }
+        }
+        if let Some((code, _)) = issues.first() {
+            return Err(crate::diagnostic::error(
+                code,
+                issues
+                    .iter()
+                    .map(|(code, msg)| format!("{code}: {msg}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn execution_signature(&self, groups: &Value) -> Value {
         fn node(value: &Value, ids: &mut BTreeSet<String>) -> Value {
             if let Some(id) = value["id"].as_str() {
@@ -257,12 +338,12 @@ impl Vocabulary {
                 }
             }
         }
-        vocab.validate()?;
+        vocab.unused_parameters = vocab.validate()?;
         Ok(vocab)
     }
 
-    fn validate(&self) -> Result<()> {
-        let mut complete = BTreeSet::new();
+    fn validate(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut unused = BTreeMap::new();
         for (id, entry) in &self.entries {
             let def = &entry.def;
             for ty in def.params.values() {
@@ -298,18 +379,18 @@ impl Vocabulary {
                     }
                 }
             }
-            self.visit(id, &mut BTreeSet::new(), &mut complete)?;
+            self.visit(id, &mut BTreeSet::new(), &mut unused)?;
         }
-        Ok(())
+        Ok(unused)
     }
 
     fn visit(
         &self,
         id: &str,
         active: &mut BTreeSet<String>,
-        complete: &mut BTreeSet<String>,
+        unused: &mut BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
-        if complete.contains(id) {
+        if unused.contains_key(id) {
             return Ok(());
         }
         let entry = self
@@ -357,6 +438,7 @@ impl Vocabulary {
         if !valid {
             bail!("{}: invalid implementation for {id}", entry.source);
         }
+        let mut refs = BTreeSet::new();
         for step in def.steps.iter().chain(&def.checks) {
             if let Some(next) = step["call"].as_str() {
                 let target = self
@@ -391,11 +473,12 @@ impl Vocabulary {
                         );
                     }
                 }
-                self.visit(next, active, complete)?;
+                self.visit(next, active, unused)?;
             } else {
                 validate_primitive(&def.kind, step).with_context(|| entry.source.to_string())?;
             }
-            validate_refs(step, &def.params).with_context(|| entry.source.to_string())?;
+            validate_refs(step, &def.params, &mut refs)
+                .with_context(|| entry.source.to_string())?;
         }
         for read in def
             .read
@@ -403,7 +486,8 @@ impl Vocabulary {
             .chain(def.reads.iter().flat_map(|x| x.values()))
         {
             validate_primitive("observation", read).with_context(|| entry.source.to_string())?;
-            validate_refs(read, &def.params).with_context(|| entry.source.to_string())?;
+            validate_refs(read, &def.params, &mut refs)
+                .with_context(|| entry.source.to_string())?;
         }
         if let Some(compare) = &def.compare {
             if let Some(reads) = &def.reads {
@@ -438,7 +522,7 @@ impl Vocabulary {
                     entry.source
                 );
             }
-            validate_refs(compare, &def.params)?;
+            validate_refs(compare, &def.params, &mut refs)?;
             if !compare.as_object().is_some_and(|c| {
                 ["equals", "contains", "matches", "greater_than"]
                     .iter()
@@ -450,7 +534,15 @@ impl Vocabulary {
             }
         }
         active.remove(id);
-        complete.insert(id.into());
+        // A completed entry also marks the definition visited, even with no unused slots.
+        unused.insert(
+            id.into(),
+            def.params
+                .keys()
+                .filter(|name| !refs.contains(*name))
+                .cloned()
+                .collect(),
+        );
         Ok(())
     }
 
@@ -765,11 +857,16 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn validate_refs(v: &Value, params: &BTreeMap<String, String>) -> Result<()> {
+fn validate_refs(
+    v: &Value,
+    params: &BTreeMap<String, String>,
+    refs: &mut BTreeSet<String>,
+) -> Result<()> {
     match v {
         Value::String(s) => {
             for cap in SLOT.captures_iter(s) {
                 let name = cap[1].split('.').next().unwrap();
+                refs.insert(name.to_owned());
                 if !params.contains_key(name) {
                     bail!("unknown binding {name}");
                 }
@@ -777,7 +874,7 @@ fn validate_refs(v: &Value, params: &BTreeMap<String, String>) -> Result<()> {
         }
         Value::Array(xs) => {
             for x in xs {
-                validate_refs(x, params)?;
+                validate_refs(x, params, refs)?;
             }
         }
         Value::Object(xs) => {
@@ -785,7 +882,7 @@ fn validate_refs(v: &Value, params: &BTreeMap<String, String>) -> Result<()> {
                 bail!("reserved Pinball binding key");
             }
             for x in xs.values() {
-                validate_refs(x, params)?;
+                validate_refs(x, params, refs)?;
             }
         }
         _ => {}

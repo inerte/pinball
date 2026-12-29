@@ -11,6 +11,9 @@ and existing behavioral files before drafting scenarios.
 2. Search with `pinball vocabulary <query>` before introducing a phrase.
    Reuse semantic IDs in compositions and review callers with
    `pinball vocabulary --used-by <id>` before changing a definition.
+   Add definitions with their first use and remove helpers with their last.
+   Use every parameter. Avoid identical implementations and single forwarding
+   calls. If two claims need different evidence, check that difference directly.
 3. Express the user's observable outcome in `.pinball` files. Put
    selectors, requests, and queries in application-owned TOML. Compose
    existing actions and give repeated groups of checks a state. For file

@@ -12,6 +12,7 @@ mod semantics;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -574,9 +575,14 @@ fn select_shard(tests: Vec<Value>, index: usize, total: usize) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+struct CompileInput {
+    paths: Vec<PathBuf>,
+    check_operations: bool,
+}
+
 fn compile(
     root: &Path,
-    paths: Vec<PathBuf>,
+    input: CompileInput,
     vocab: &semantics::Vocabulary,
     affected: Option<&str>,
     build: Option<&str>,
@@ -592,9 +598,11 @@ fn compile(
     }
     let start = Instant::now();
     let mut parsed = vec![];
-    for path in paths {
-        let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
-        parsed.extend(language::parse(&relative, &fs::read_to_string(&path)?)?);
+    let mut skipped = vec![];
+    let mut used = BTreeSet::new();
+    for path in &input.paths {
+        let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+        parsed.extend(language::parse(&relative, &fs::read_to_string(path)?)?);
     }
     let cassettes = cassette_paths(&parsed);
     if let Some(name) = build {
@@ -604,7 +612,7 @@ fn compile(
             .with_context(|| format!("unknown branch {name:?}"))?
             .source
             .clone();
-        parsed.retain(|scenario| scenario.branch);
+        skipped.extend(parsed.extract_if(.., |scenario| !scenario.branch));
         parsed.push(language::Scenario {
             branch: false,
             parent: Some((name.to_owned(), source.clone())),
@@ -653,24 +661,23 @@ fn compile(
     let resolution = Instant::now();
     let test_candidates: Vec<&language::Scenario> =
         parsed.iter().filter(|scenario| !scenario.branch).collect();
-    let selected_tests: Vec<&language::Scenario> = if let Some(filter) = test_filter {
-        let exact: Vec<_> = test_candidates
-            .iter()
-            .copied()
-            .filter(|s| s.name == filter)
-            .collect();
-        let matched = if !exact.is_empty() {
-            exact
-        } else {
-            let needle = filter.to_lowercase();
-            test_candidates
-                .iter()
-                .copied()
-                .filter(|s| s.name.to_lowercase().contains(&needle))
-                .collect()
-        };
+    let selected_tests = if let Some(filter) = test_filter {
+        let exact = test_candidates.iter().any(|s| s.name == filter);
+        let needle = filter.to_lowercase();
+        let (matched, excluded): (Vec<_>, Vec<_>) = test_candidates.into_iter().partition(|s| {
+            if exact {
+                s.name == filter
+            } else {
+                s.name.to_lowercase().contains(&needle)
+            }
+        });
         if matched.is_empty() {
             bail!("no scenarios matched --test {filter:?}");
+        }
+        if input.check_operations {
+            for scenario in excluded {
+                collect_usage(&resolve_groups(scenario, vocab)?, &mut used);
+            }
         }
         matched
     } else {
@@ -680,6 +687,7 @@ fn compile(
     for scenario in selected_tests {
         let ancestors = branch_ancestors(scenario, &branches)?;
         let groups = resolve_groups(scenario, vocab)?;
+        collect_usage(&groups, &mut used);
         validate_upload_paths(root, &groups)?;
         let mut uses_browser = browser(&groups);
         let mut is_affected = affected.is_none_or(|id| contains(&groups, id));
@@ -794,6 +802,25 @@ fn compile(
     if device_filter.is_some() && tests.is_empty() && affected.is_none() {
         bail!("no scenarios matched --device {:?}", device_filter.unwrap());
     }
+    // Count selected scenarios before device, affected and shard filtering.
+    // Resolve only the remaining declarations for project-wide usage.
+    if input.check_operations {
+        for (name, branch) in &branches {
+            if let Some(ir) = branch_ir.get(*name) {
+                collect_usage(&ir["groups"], &mut used);
+            } else {
+                collect_usage(&resolve_groups(branch, vocab)?, &mut used);
+            }
+        }
+        for path in other_tests(root, &input.paths)? {
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+            skipped.extend(language::parse(&relative, &fs::read_to_string(&path)?)?);
+        }
+        for scenario in &skipped {
+            collect_usage(&resolve_groups(scenario, vocab)?, &mut used);
+        }
+        vocab.check_operations(&used)?;
+    }
     if let Some((index, total)) = shard {
         tests = select_shard(tests, index, total);
     }
@@ -857,6 +884,29 @@ fn init(root: &Path, runtime: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+// Selected paths include branches. Focused runs must also account for
+// operations used only by other tests.
+fn other_tests(root: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let tests = root.join("tests");
+    if !tests.is_dir() {
+        return Ok(vec![]);
+    }
+    let selected: BTreeSet<_> = paths.iter().collect();
+    Ok(semantics::files(&tests, "pinball")?
+        .into_iter()
+        .filter(|path| !selected.contains(path))
+        .collect())
+}
+
+fn collect_usage(value: &Value, used: &mut BTreeSet<String>) {
+    if let Some(id) = value["id"].as_str() {
+        used.insert(id.to_owned());
+    }
+    for child in nested(value) {
+        collect_usage(child, used);
+    }
+}
+
 fn run_cache_key(
     root: &Path,
     paths: &[PathBuf],
@@ -883,9 +933,11 @@ fn run_cache_key(
     ] {
         compiler_source.hash(&mut hash);
     }
+    paths.hash(&mut hash);
     for path in paths
         .iter()
         .cloned()
+        .chain(other_tests(root, paths)?)
         .chain(semantics::files(&root.join("semantics"), "toml")?)
         .chain(Some(root.join("pinball.toml")).filter(|p| p.exists()))
     {
@@ -1402,7 +1454,10 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     }
     let ir = compile(
         &root,
-        paths,
+        CompileInput {
+            paths,
+            check_operations: command != "vocabulary",
+        },
         &vocab,
         option("--affected").or(option("--used-by")),
         build,
