@@ -189,14 +189,6 @@ pub fn validate_environment_config(config: &toml::Table) -> Result<()> {
             "pinball.toml: unsupported environment.provider {other:?}; Pinball uses QEMU snapshot environments"
         );
     }
-    if let Some(share) = config
-        .get("environment")
-        .and_then(|v| v.get("qemu"))
-        .and_then(|v| v.get("share_snapshots_across_devices"))
-        && !share.is_bool()
-    {
-        bail!("pinball.toml: environment.qemu.share_snapshots_across_devices must be a boolean");
-    }
     parse_mocks_config(Path::new("."), config)?;
     Ok(())
 }
@@ -387,12 +379,6 @@ pub fn qemu_config(
         if value.as_u64().is_none_or(|n| n == 0 || n > max) {
             bail!("environment.qemu.{key} must be between 1 and {max}");
         }
-    }
-    let share = settings_object
-        .entry("share_snapshots_across_devices")
-        .or_insert(json!(false));
-    if !share.is_boolean() {
-        bail!("environment.qemu.share_snapshots_across_devices must be a boolean");
     }
     let guest_adapter = settings_object.get("guest_adapter_port").is_some();
     if guest_adapter

@@ -484,7 +484,7 @@ export async function physicalBranches(
   let branchDevicePinned = false;
   const entries = branches.map(branch => {
     branchDevicePinned = branchDevicePinned || Boolean(branch.devicePinned);
-    const shareBranch = Boolean(config.share_snapshots_across_devices) && !branchDevicePinned;
+    const shareBranch = !branchDevicePinned;
     const branchIdentity = shareBranch ? sharedIdentity : deviceSpecificIdentity;
     const branchProject = shareBranch ? baseProjectName : project.name;
     let cassetteHash: string | undefined;
