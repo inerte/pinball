@@ -304,7 +304,6 @@ type BranchStep = {
   source?: Data;
   cassette?: string;
   signature: string;
-  devicePinned?: boolean;
   run: (ctx: Context) => Promise<void>;
 };
 
@@ -314,6 +313,59 @@ export function deviceUse(name: string, browser?: string | null): Data {
   const { defaultBrowserType: _ignored, ...rest } = descriptor;
   if (browser === 'firefox') delete (rest as Data).isMobile;
   return rest;
+}
+
+export function snapshotEntries(branches: BranchStep[], config: Data, project: Data) {
+  let parent: string | null = null;
+  // Paths and runner policy only affect where and how a compatible guest runs.
+  const use = project.use as Data;
+  const deviceIdentity = use.viewport || use.userAgent || use.hasTouch || use.isMobile
+    ? {
+        viewport: use.viewport,
+        screen: use.screen,
+        deviceScaleFactor: use.deviceScaleFactor,
+        isMobile: use.isMobile,
+        hasTouch: use.hasTouch,
+        userAgent: use.userAgent,
+      }
+    : undefined;
+  const branchIdentity = {
+    compatibility: config.identity,
+    boot: config.kernel_args,
+    memory_mib: config.memory_mib,
+    cpus: config.cpus,
+    browser_version: config.browser_version,
+    app_port: config.app_port,
+    cdp_port: config.cdp_port,
+    guest_adapter_port: config.guest_adapter_port,
+    quiesce_path: config.quiesce_path,
+    ...(deviceIdentity ? { device: deviceIdentity } : {}),
+  };
+  const branchProject = project.name;
+  return branches.map(branch => {
+    let cassetteHash: string | undefined;
+    if (config.mocks?.dir && branch.cassette) {
+      const cassettePath = joinPath(config.mocks.dir, branch.cassette);
+      if (existsSync(cassettePath)) {
+        cassetteHash = createHash('sha256').update(readFileSync(cassettePath)).digest('hex');
+      }
+    }
+    const key: string = createHash('sha256').update(JSON.stringify({
+      parent, definition: branch.signature, identity: branchIdentity, project: branchProject,
+      ...(cassetteHash ? { cassette: cassetteHash } : {}),
+    })).digest('hex');
+    const entry = {
+      name: branch.name, parent, key,
+      fingerprints: {
+        branch: createHash('sha256').update(branch.signature).digest('hex'),
+        environment: createHash('sha256').update(JSON.stringify(branchIdentity)).digest('hex'),
+        project: branchProject,
+        ...(cassetteHash ? { cassette: cassetteHash } : {}),
+      },
+    };
+    parent = key;
+    return entry;
+  });
 }
 
 export async function physicalBranches(
@@ -456,66 +508,7 @@ export async function physicalBranches(
     throw await startupError(stage, error);
   };
 
-  let parent: string | null = null;
-  // Paths and runner policy only affect where and how a compatible guest runs.
-  const use = project.use as Data;
-  const deviceIdentity = use.viewport || use.userAgent || use.hasTouch || use.isMobile
-    ? {
-        viewport: use.viewport,
-        screen: use.screen,
-        deviceScaleFactor: use.deviceScaleFactor,
-        isMobile: use.isMobile,
-        hasTouch: use.hasTouch,
-        userAgent: use.userAgent,
-      }
-    : undefined;
-  const sharedIdentity = {
-    compatibility: config.identity,
-    boot: config.kernel_args,
-    memory_mib: config.memory_mib,
-    cpus: config.cpus,
-    browser_version: config.browser_version,
-    app_port: config.app_port,
-    cdp_port: config.cdp_port,
-    guest_adapter_port: config.guest_adapter_port,
-    quiesce_path: config.quiesce_path,
-  };
-  const deviceSpecificIdentity = {
-    ...sharedIdentity,
-    ...(deviceIdentity ? { device: deviceIdentity } : {}),
-  };
-  const baseProjectName = useBrowser
-    ? `${use.browserName ?? 'chromium'}-${use.colorScheme ?? 'light'}`
-    : `backend-${use.colorScheme ?? 'light'}`;
-  let branchDevicePinned = false;
-  const entries = branches.map(branch => {
-    branchDevicePinned = branchDevicePinned || Boolean(branch.devicePinned);
-    const shareBranch = !branchDevicePinned;
-    const branchIdentity = shareBranch ? sharedIdentity : deviceSpecificIdentity;
-    const branchProject = shareBranch ? baseProjectName : project.name;
-    let cassetteHash: string | undefined;
-    if (config.mocks?.dir && branch.cassette) {
-      const cassettePath = joinPath(config.mocks.dir, branch.cassette);
-      if (existsSync(cassettePath)) {
-        cassetteHash = createHash('sha256').update(readFileSync(cassettePath)).digest('hex');
-      }
-    }
-    const key: string = createHash('sha256').update(JSON.stringify({
-      parent, definition: branch.signature, identity: branchIdentity, project: branchProject,
-      ...(cassetteHash ? { cassette: cassetteHash } : {}),
-    })).digest('hex');
-    const entry = {
-      name: branch.name, parent, key,
-      fingerprints: {
-        branch: createHash('sha256').update(branch.signature).digest('hex'),
-        environment: createHash('sha256').update(JSON.stringify(branchIdentity)).digest('hex'),
-        project: branchProject,
-        ...(cassetteHash ? { cassette: cassetteHash } : {}),
-      },
-    };
-    parent = key;
-    return entry;
-  });
+  const entries = snapshotEntries(branches, config, project);
   const setMockScope = async (active: Context, payload: Data) => {
     if (active.mockControl && config.mocks) {
       await mockControl(active, '/scope', { ...payload, mode: config.mocks.mode });

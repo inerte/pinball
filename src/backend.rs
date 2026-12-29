@@ -73,13 +73,8 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         ));
         for ancestor in test["ancestors"].as_array().into_iter().flatten() {
             let branch = &ir["branches"][ancestor.as_str().unwrap()];
-            let device_pinned = branch["matrix"].as_array().is_some_and(|entries| {
-                entries
-                    .iter()
-                    .any(|entry| entry[0].as_str() == Some("device"))
-            });
             output.push_str(&format!(
-                "    {{ name: {}, source: {}, cassette: {}, signature: {}, devicePinned: {device_pinned}, run: async (ctx) => {{\n",
+                "    {{ name: {}, source: {}, cassette: {}, signature: {}, run: async (ctx) => {{\n",
                 js(ancestor),
                 js(&branch["source"]),
                 js(&branch["cassette"]),
