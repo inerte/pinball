@@ -72,15 +72,21 @@ function locator(page: Page, spec: Data): any {
 async function http(ctx: Context, p: Data, observation: boolean): Promise<unknown> {
   const method = p.method ?? 'GET';
   if (observation && !['GET','HEAD'].includes(method)) throw new Error('Unsafe observation method');
-  const options = { method, headers:p.headers, data:p.body, maxRedirects:0, timeout: p.timeout ?? 2000 };
   const target = new URL(p.path, ctx.httpURL ?? ctx.baseURL).href;
-  if (ctx.httpURL && new URL(target).origin !== ctx.httpURL) throw new Error("HTTP operation targets an external origin");
+  const targetOrigin = new URL(target).origin;
+  if (ctx.httpURL && targetOrigin !== ctx.httpURL) throw new Error("HTTP operation targets an external origin");
+  const rawHeaders = (p.headers ?? {}) as Record<string, string>;
+  const hasOrigin = Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'origin');
+  const headers = !observation && !hasOrigin ? { origin: targetOrigin, ...rawHeaders } : rawHeaders;
+  const options = { method, headers, data: p.body, maxRedirects: 0, timeout: p.timeout ?? 2000 };
   const response = ctx.page
     ? await ctx.page.request.fetch(target, options)
     : await fetch(target, {
-        method, headers: { ...(p.body === undefined ? {} : { 'content-type':'application/json' }), ...p.headers },
-        body:p.body === undefined ? undefined : JSON.stringify(p.body), redirect:'manual',
-        signal:AbortSignal.timeout(options.timeout),
+        method,
+        headers: { ...(p.body === undefined || typeof p.body === 'string' ? {} : { 'content-type': 'application/json' }), ...headers },
+        body: p.body === undefined ? undefined : typeof p.body === 'string' ? p.body : JSON.stringify(p.body),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(options.timeout),
       });
   try {
     const status = typeof response.status === 'number' ? response.status : response.status();
@@ -178,7 +184,7 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
         default: throw new Error('Unsupported mutation');
       }
     } catch (error) {
-      const detail = p.op === 'browser.goto' || p.op === 'browser.upload' ? '\n' + errorDetail(error) : '';
+      const detail = p.op === 'browser.goto' || p.op === 'browser.upload' || p.op === 'http.request' ? '\n' + errorDetail(error) : '';
       throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')' + detail);
     }
   });
