@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,31 +23,53 @@ def run_pinball_test(cli, emilia_root, test_file, test_filter=None):
     cmd = [str(cli), "run", test_file, "--root", str(emilia_root), "--device", "Desktop Chrome", "--json"]
     if test_filter:
         cmd.extend(["--test", test_filter])
-    t0 = time.perf_counter()
-    res = subprocess.run(cmd, text=True, capture_output=True, check=False)
-    wall_ms = (time.perf_counter() - t0) * 1000.0
-    if res.returncode != 0:
-        raise RuntimeError("Pinball run failed: %s\n%s" % (res.stdout[-800:], res.stderr[-800:]))
-    test_ms = None
-    restore_ms = None
-    for line in res.stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if ev.get("type") == "test":
-            test_ms = ev.get("duration_ms")
-            for step in ev.get("steps", []):
-                if step.get("title", "").startswith("Restore cached branch"):
-                    restore_ms = step.get("duration_ms")
-    body_ms = (test_ms - restore_ms) if (test_ms is not None and restore_ms is not None) else None
+    with tempfile.TemporaryDirectory(prefix="pb-mbc-trace-") as trace_dir:
+        env = os.environ.copy()
+        env["PINBALL_TRACE_DIR"] = trace_dir
+        t0 = time.perf_counter()
+        res = subprocess.run(cmd, env=env, text=True, capture_output=True, check=False)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        if res.returncode != 0:
+            raise RuntimeError("Pinball run failed: %s\n%s" % (res.stdout[-800:], res.stderr[-800:]))
+        test_ms = None
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") == "test":
+                test_ms = ev.get("duration_ms")
+        # Extract actual snapshot.restore, worker.dispose, and test.total spans from PINBALL_TRACE_DIR.
+        trace_total_ms = 0.0
+        restore_ms = 0.0
+        dispose_ms = 0.0
+        for p in sorted(Path(trace_dir).glob("node-*.jsonl")):
+            for line in p.read_text().splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                dur_ms = ev.get("dur_us", 0) / 1000.0
+                name = ev.get("name")
+                if name == "test.total":
+                    trace_total_ms += dur_ms
+                elif name == "snapshot.restore":
+                    restore_ms += dur_ms
+                elif name == "worker.dispose":
+                    dispose_ms += dur_ms
+    base_ms = trace_total_ms if trace_total_ms > 0 else (test_ms or 0.0)
+    body_ms = max(0.0, base_ms - restore_ms - dispose_ms) if base_ms > 0 else None
     return {
         "wall_ms": round(wall_ms, 2),
-        "test_ms": test_ms,
-        "restore_ms": restore_ms,
+        "test_ms": round(base_ms, 2) if base_ms > 0 else test_ms,
+        "restore_ms": round(restore_ms, 2),
+        "dispose_ms": round(dispose_ms, 2),
         "scenario_body_ms": round(body_ms, 2) if body_ms is not None else None,
     }
 

@@ -303,3 +303,21 @@ with tempfile.TemporaryDirectory() as temporary:
         machine.load_state(target)
         incoming = dict(machine.calls)["migrate-incoming"]["channels"][0]["addr"]
         assert incoming == {"transport": "file", "filename": str(target), "offset": 0}, incoming
+
+# Verify Worker.stop(release_slot=True) resets mock_server state before reuse.
+class StubMockServer:
+    def __init__(self):
+        self.calls = []
+
+    def set_scope(self, payload):
+        self.calls.append(payload)
+
+reset_worker = Worker.__new__(Worker)
+reset_worker.guest = None
+reset_worker.active_lock = None
+reset_worker.slot = None
+reset_worker.mock_server = StubMockServer()
+reset_worker.stop(release_slot=False)
+assert reset_worker.mock_server.calls == [], reset_worker.mock_server.calls
+reset_worker.stop(release_slot=True)
+assert reset_worker.mock_server.calls == [{}], reset_worker.mock_server.calls

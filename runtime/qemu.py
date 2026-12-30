@@ -585,6 +585,8 @@ class Worker:
             except (OSError, ValueError):
                 pass
             self.slot = None
+        if release_slot and getattr(self, "mock_server", None) is not None:
+            self.mock_server.set_scope({})
         self.booted_key = None
         self.ram_path = None
         self.writable_ram = False
@@ -1286,6 +1288,8 @@ def main(config):
                 elif command == "stop":
                     worker.unlock()
                     worker.stop(release_slot=True)
+                    if worker.mock_server is not None:
+                        worker.mock_server.set_scope({})
                 else:
                     raise ValueError("Unknown QEMU worker command")
                 print(json.dumps({"result": result}), flush=True)

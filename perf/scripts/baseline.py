@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -56,37 +57,101 @@ def summarize(values):
     }
 
 
+def _read_proc_meminfo():
+    info = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if ":" not in line:
+                continue
+            key, rest = line.split(":", 1)
+            parts = rest.strip().split()
+            if parts and parts[0].isdigit():
+                info[key.strip()] = int(parts[0])  # KiB
+    except OSError:
+        pass
+    return info
+
+
 def parse_vm_stat():
-    out = run_cmd(["vm_stat"]).stdout
-    page_size = 16384
-    m = re.search(r"page size of (\d+) bytes", out)
-    if m:
-        page_size = int(m.group(1))
-    stats = {"page_size": page_size}
-    for line in out.splitlines()[1:]:
-        if ":" not in line:
-            continue
-        key, val = line.split(":", 1)
-        val = val.strip().rstrip(".")
-        if val.isdigit():
-            stats[key.strip()] = int(val)
-    return stats
+    system = platform.system()
+    if system == "Darwin" and shutil.which("vm_stat"):
+        res = run_cmd(["vm_stat"], check=False)
+        if res.returncode == 0:
+            page_size = 16384
+            m = re.search(r"page size of (\d+) bytes", res.stdout)
+            if m:
+                page_size = int(m.group(1))
+            stats = {"page_size": page_size}
+            for line in res.stdout.splitlines()[1:]:
+                if ":" not in line:
+                    continue
+                key, val = line.split(":", 1)
+                val = val.strip().rstrip(".")
+                if val.isdigit():
+                    stats[key.strip()] = int(val)
+            return stats
+    if system == "Linux":
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+        except (ValueError, OSError):
+            page_size = 4096
+        stats = {"page_size": page_size}
+        mapping = {
+            "pgpgin": "Pageins",
+            "pgpgout": "Pageouts",
+            "pswpin": "Swapins",
+            "pswpout": "Swapouts",
+            "pgfault": "Faults",
+        }
+        try:
+            for line in Path("/proc/vmstat").read_text().splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in mapping and parts[1].isdigit():
+                    stats[mapping[parts[0]]] = int(parts[1])
+        except OSError:
+            pass
+        return stats
+    return {"page_size": 4096}
 
 
 def parse_swapusage():
-    out = run_cmd(["sysctl", "-n", "vm.swapusage"]).stdout.strip()
-    result = {"raw": out}
-    for label in ("total", "used", "free"):
-        m = re.search(label + r"\s*=\s*([0-9.]+)M", out)
-        if m:
-            result[label + "_mib"] = float(m.group(1))
-    return result
+    system = platform.system()
+    if system == "Darwin" and shutil.which("sysctl"):
+        res = run_cmd(["sysctl", "-n", "vm.swapusage"], check=False)
+        if res.returncode == 0:
+            out = res.stdout.strip()
+            result = {"raw": out}
+            for label in ("total", "used", "free"):
+                m = re.search(label + r"\s*=\s*([0-9.]+)M", out)
+                if m:
+                    result[label + "_mib"] = float(m.group(1))
+            return result
+    if system == "Linux":
+        mem = _read_proc_meminfo()
+        if "SwapTotal" in mem and "SwapFree" in mem:
+            total = mem["SwapTotal"] / 1024.0
+            free = mem["SwapFree"] / 1024.0
+            return {
+                "raw": "SwapTotal=%dKiB SwapFree=%dKiB" % (mem["SwapTotal"], mem["SwapFree"]),
+                "total_mib": round(total, 2),
+                "free_mib": round(free, 2),
+                "used_mib": round(max(0.0, total - free), 2),
+            }
+    return {}
 
 
 def parse_memory_pressure():
-    out = run_cmd(["memory_pressure", "-Q"], check=False).stdout.strip()
-    m = re.search(r"(\d+)%", out)
-    return {"raw": out, "free_pct": int(m.group(1)) if m else None}
+    system = platform.system()
+    if system == "Darwin" and shutil.which("memory_pressure"):
+        out = run_cmd(["memory_pressure", "-Q"], check=False).stdout.strip()
+        m = re.search(r"(\d+)%", out)
+        return {"raw": out, "free_pct": int(m.group(1)) if m else None}
+    if system == "Linux":
+        mem = _read_proc_meminfo()
+        if mem.get("MemTotal") and "MemAvailable" in mem:
+            pct_free = int(round(100.0 * mem["MemAvailable"] / mem["MemTotal"]))
+            return {"raw": "MemAvailable=%d/%d KiB" % (mem["MemAvailable"], mem["MemTotal"]), "free_pct": pct_free}
+    return {"raw": None, "free_pct": None}
 
 
 def parse_iostat_d():
@@ -173,18 +238,22 @@ class HostSampler:
         self.start_vm = parse_vm_stat()
         self.start_swap = parse_swapusage()
         self.iostat_lines = []
-        try:
-            self.iostat_proc = subprocess.Popen(
-                ["iostat", "-d", "-w", "1"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            self.iostat_thread = threading.Thread(target=self._read_iostat, daemon=True)
-            self.iostat_thread.start()
-        except OSError:
-            self.iostat_proc = None
-            self.iostat_thread = None
+        self.iostat_proc = None
+        self.iostat_thread = None
+        if shutil.which("iostat"):
+            iostat_cmd = ["iostat", "-d", "-w", "1"] if platform.system() == "Darwin" else ["iostat", "-d", "-k", "1"]
+            try:
+                self.iostat_proc = subprocess.Popen(
+                    iostat_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                self.iostat_thread = threading.Thread(target=self._read_iostat, daemon=True)
+                self.iostat_thread.start()
+            except OSError:
+                self.iostat_proc = None
+                self.iostat_thread = None
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -242,8 +311,11 @@ class HostSampler:
 
 def collect_metadata(cli, emilia_root):
     def safe_out(cmd, cwd=None):
-        res = run_cmd(cmd, cwd=cwd, check=False)
-        return res.stdout.strip() if res.returncode == 0 else None
+        try:
+            res = run_cmd(cmd, cwd=cwd, check=False)
+            return res.stdout.strip() if res.returncode == 0 else None
+        except OSError:
+            return None
 
     guest_dir = emilia_root / ".pinball" / "managed-environment"
     guest_json = json.loads((guest_dir / "guest.json").read_text()) if (guest_dir / "guest.json").is_file() else None
@@ -261,9 +333,11 @@ def collect_metadata(cli, emilia_root):
     emilia_pkg = json.loads((emilia_root / "package.json").read_text())
     pw_pkg = json.loads((emilia_root / "node_modules" / "@playwright" / "test" / "package.json").read_text())
 
-    return {
-        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "host": {
+    system = platform.system()
+    arch = platform.machine()
+    qemu_bin = "qemu-system-aarch64" if arch in ("arm64", "aarch64") else "qemu-system-x86_64"
+    if system == "Darwin":
+        host_info = {
             "cpu": safe_out(["sysctl", "-n", "machdep.cpu.brand_string"]),
             "logical_cpus": int(safe_out(["sysctl", "-n", "hw.ncpu"]) or 0),
             "perf_cpus": int(safe_out(["sysctl", "-n", "hw.perflevel0.physicalcpu"]) or 0),
@@ -272,11 +346,37 @@ def collect_metadata(cli, emilia_root):
             "hvf_supported": safe_out(["sysctl", "-n", "kern.hv_support"]) == "1",
             "os": safe_out(["sw_vers", "-productVersion"]),
             "os_build": safe_out(["sw_vers", "-buildVersion"]),
-            "arch": platform.machine(),
+            "arch": arch,
             "disk_df": safe_out(["df", "-k", str(emilia_root)]),
-        },
+        }
+    else:
+        cpu_model = None
+        try:
+            for line in Path("/proc/cpuinfo").read_text().splitlines():
+                if line.startswith("model name"):
+                    cpu_model = line.split(":", 1)[1].strip()
+                    break
+        except OSError:
+            pass
+        mem = _read_proc_meminfo()
+        host_info = {
+            "cpu": cpu_model,
+            "logical_cpus": os.cpu_count() or 0,
+            "perf_cpus": None,
+            "eff_cpus": None,
+            "memory_bytes": mem.get("MemTotal", 0) * 1024,
+            "kvm_available": Path("/dev/kvm").exists() and os.access("/dev/kvm", os.R_OK | os.W_OK),
+            "os": platform.platform(),
+            "os_build": platform.release(),
+            "arch": arch,
+            "disk_df": safe_out(["df", "-k", str(emilia_root)]),
+        }
+
+    return {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "host": host_info,
         "versions": {
-            "qemu": (safe_out(["qemu-system-aarch64", "--version"]) or "").splitlines()[0:1],
+            "qemu": (safe_out([qemu_bin, "--version"]) or "").splitlines()[0:1],
             "qemu_img": (safe_out(["qemu-img", "--version"]) or "").splitlines()[0:1],
             "node": safe_out(["node", "--version"]),
             "pnpm": safe_out(["corepack", "pnpm", "--version"]),
@@ -335,7 +435,6 @@ def run_suite(cli, emilia_root, label, trace_dir=None):
     summary_status = None
     snapshots_created = 0
     snapshots_restored = 0
-    restore_step_ms = []
     create_step_ms = []
 
     for line in res.stdout.splitlines():
@@ -357,7 +456,6 @@ def run_suite(cli, emilia_root, label, trace_dir=None):
                 title = step.get("title", "")
                 if title.startswith("Restore cached branch "):
                     snapshots_restored += 1
-                    restore_step_ms.append(step.get("duration_ms", 0))
                 elif title.startswith("Create snapshot "):
                     snapshots_created += 1
                     create_step_ms.append(step.get("duration_ms", 0))
@@ -387,7 +485,6 @@ def run_suite(cli, emilia_root, label, trace_dir=None):
         "snapshots_created": snapshots_created,
         "snapshots_restored": snapshots_restored,
         "test_duration_ms": summarize(durations),
-        "restore_step_ms": summarize(restore_step_ms),
         "create_step_ms": summarize(create_step_ms),
         "slowest_tests": slowest,
         "host_metrics": host_metrics,
