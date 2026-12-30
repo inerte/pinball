@@ -1644,7 +1644,9 @@ fn has_project_arg(extra_args: &[String]) -> bool {
 fn resolve_scheduler_mode(extra_args: &[String]) -> Result<String> {
     let raw = match env::var("PINBALL_SCHEDULER") {
         Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
-        _ => "global-lpt".to_owned(),
+        // Default to zero-padded `legacy` (measured fastest on Emilia w=8 in Matrix F v2);
+        // keep `proj-lpt` and `global-lpt` opt-in for high-core (w>=16) hosts.
+        _ => "legacy".to_owned(),
     };
     match raw.as_str() {
         "legacy" | "proj-lpt" | "global-lpt" => {}

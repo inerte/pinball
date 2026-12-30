@@ -1,7 +1,8 @@
 # Experiment 013: Critical-Path Scheduling & Unified Worker Dispatch
 
-- **Status:** Implemented on `perf/scheduler` — **simulation complete; physical Matrix F measurement pending `@benchmark`**
+- **Status:** Complete — **measured in Matrix F v1 & v2 (`1,900/1,900` passed in v2); default set to zero-padded `legacy`, LPT modes kept opt-in**
 - **Simulation script:** [perf/scripts/simulate_scheduler.py](../scripts/simulate_scheduler.py)
+- **Measured runs:** Matrix F v2 (`perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-f-v2/`, `03e23f1` = `B 6d89217` + `perf/scheduler 69f6709`)
 - **Baseline data:** PR #12 (`cee027a`) `perf/runs/2026-12-29-macos-m4-24gb-emilia/batch2_after.json` + `trace-b2-w8-summary.json` + `trace-cold-summary.json` + local `trace-warm.json`
 
 ## Root Causes Found in PR #12 Trace Data
@@ -55,7 +56,7 @@
      - Reuses existing `groups()` codegen so wave optimizations compose cleanly.
 2. **`src/main.rs`:**
    - `execute()` reads optional `.pinball/durations.json` and emits scheduled config inside `run_dir` (keeping `pinball compile` 100% deterministic & byte-identical!).
-   - Controlled by `PINBALL_SCHEDULER=legacy|proj-lpt|global-lpt` (default `global-lpt`; automatically falls back to `legacy` if user passes `--project`).
+   - Controlled by `PINBALL_SCHEDULER=legacy|proj-lpt|global-lpt` (default **`legacy`** after Matrix F v2 measurement; automatically falls back to `legacy` if user passes `--project`).
    - Sets `PINBALL_DURATION_HISTORY` and logs `scheduler` + `history_entries` in `cli.playwright_exec` trace args.
 3. **`runtime/index.ts`:**
    - Optional `options.project?: Data` on `physicalBranches()` (`const project = options.project ?? test.info().project;`).
@@ -80,6 +81,33 @@ First physical Matrix F probe (`#40`, `@benchmark`, `emilia-wt-perf`, `w=8`, 95/
 - **Zero redaction/privacy leaks:** `.pinball/durations.json` stores only 16-hex-char FNV-1a hashes, integer milliseconds, and run counts.
 - **Deferred (future work):** Cold-run topological DAG wave pre-materialization (`simulate` lower bound at `w=3`: `23.5–24.0s` vs `61s` worst-case serialized) — left out of this PR to keep scope focused and measurable.
 
-## Physical Measurement Plan (Pending `@benchmark`, Matrix F)
+## Physical Measurement — Matrix F v2 (`69f6709` Split Files on `B 6d89217`, `1,900/1,900` Passed)
 
-Compare `PINBALL_SCHEDULER=legacy` vs `proj-lpt` vs `global-lpt` (warmed `.pinball/durations.json`, interleaved `5+` warm runs at `w=8`, plus trace verifying `qemu.worker_init: 8` instead of `16`, exact 95/95 pass parity across devices, and tail-waste reduction).
+Measured by `@benchmark` (`#48`, `emilia-wt-perf`, `w=8`, 5 rotated interleaved rounds, `0.0 MiB` swap on all steady runs, 0 flakes):
+
+| Mode | Cold (s) | Min (s) | Med (s) | Mean (s) | p95 (s) | Max (s) | Tests/s | Workers | Tail Spread (busy) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`legacy` (zero-padded `case-00..55.spec.ts`)** | **103.78** | **31.52** | **32.01** | **32.37** | **33.70** | **33.99** | **2.97** | 16 | 12.6–18.1s |
+| `proj-lpt` (split files, LPT per project) | — | 31.65 | 33.35 | 33.08 | 34.10 | 34.25 | 2.85 | — | — |
+| `global-lpt` (split files, single project) | — | 35.10 | 36.95 | 36.59 | 37.03 | 37.03 | 2.57 | **8** | **32.86–33.30s** |
+
+### Why Simulation Diverged from Reality (Traced `legacy` `33.89s` vs `global-lpt` `35.98s`)
+
+| Span | `legacy` | `global-lpt` | Delta |
+|---|---:|---:|---:|
+| `avg_active_concurrency` | 7.35 | **7.62** | +0.27 (better balance) |
+| `qemu.worker_init` | 16 (`399.8ms`) | **8 (`190.5ms`)** | **-52%** |
+| **`test.total` (cumulative)** | **239,369.1 ms** | 264,591.3 ms | **+25.2s (+10.5%)** |
+| `snapshot.restore` | 64,810.7 ms (`363.8` med, `1,818` p95) | 78,069.2 ms (`498.4` med, `2,651` p95) | **+13.3s** |
+| `cdp.emulate_device` | 6,799.5 ms (`43.0` med) | 11,168.9 ms (`65.4` med) | +4.4s |
+| `cdp.connect` | 11,876.2 ms (`60.0` med) | 15,469.9 ms (`82.0` med) | +3.6s |
+| `guest.ready_check` | 22,902.0 ms (`99.0` med) | 25,520.5 ms (`141.0` med) | +2.6s |
+| `step.verify` | 140,749.8 ms | 150,170.2 ms | +9.4s |
+| `step.mutate` | 47,484.3 ms | 54,499.6 ms | +7.0s |
+
+## Verdict
+
+1. Splitting monolithic `schedule*.spec.ts` files eliminated the `2.6×–4.4×` Playwright stall (`proj-lpt` `89s → 33.35s`, `global-lpt` `154s → 36.95s`).
+2. `global-lpt` matched the mathematical model on balance (`qemu.worker_init`: `16 → 8`, `avg_conc`: `7.35 → 7.62`, worker busy spread **`32.86–33.30s`** — `0.44s` across all 8 workers!).
+3. **However**, fixed-cost simulation missed schedule-dependent contention: launching the 8 heaviest tests simultaneously at `t=0` and interleaving Desktop Chrome + iPhone 15 snapshots raised cumulative `test.total` by **`+25.2s (+10.5%)`**, overwhelming the `~2s` tail savings.
+4. **Shipped decision:** Default `PINBALL_SCHEDULER` to **`legacy`** (zero-padded `case-00..55.spec.ts`, which achieved **`32.01s` med / `31.52s` min / `103.78s` cold / `2.97 tests/s`** on Emilia `w=8`!), keeping `proj-lpt` and `global-lpt` strictly opt-in for high-core (`w>=16`) hosts where project-boundary idle tails dominate.
