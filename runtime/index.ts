@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { test, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join as joinPath, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@playwright/test/reporter';
@@ -35,7 +35,8 @@ function traceRecord(cat: string, name: string, tsUs: number, durUs: number, arg
 function currentTestArgs(): Data {
   try {
     const info = test.info();
-    return { test: info.title, project: info.project?.name, workerIndex: info.workerIndex };
+    const project = info.annotations.find(a => a.type === 'pinball-environment')?.description ?? info.project?.name;
+    return { test: info.title, project, workerIndex: info.workerIndex };
   } catch {
     return {};
   }
@@ -529,12 +530,12 @@ function acquireWorker(configKey: string, config: Data): { worker: CachedWorker;
 export async function physicalBranches(
   branches: BranchStep[],
   leaf: (ctx: Context) => Promise<void>,
-  options: { browser?: boolean; name?: string; source?: Data; cassette?: string } = {},
+  options: { browser?: boolean; name?: string; source?: Data; cassette?: string; project?: Data } = {},
 ) {
   const useBrowser = options.browser !== false;
   const rawConfig = process.env.PINBALL_QEMU_CONFIG!;
   const config = JSON.parse(rawConfig);
-  const project = test.info().project;
+  const project = options.project ?? test.info().project;
   const baseArgs = traceDir ? { test: options.name ?? test.info().title, project: project.name, workerIndex: test.info().workerIndex } : {};
   const testStartUs = traceDir ? traceNowUs() : 0;
   const testStartMs = traceDir ? performance.now() : 0;
@@ -982,6 +983,7 @@ export async function sequence(label: string, actions: Check[]): Promise<void> {
 export class Reporter implements PlaywrightReporter {
   private behavioralFailure = false;
   private infrastructureFailure = false;
+  private durations: Record<string, number> = {};
   onStepBegin(_test: unknown, _result: TestResult, step: TestStep) {
     if (step.title.startsWith('Snapshot estimate for ')) {
       console.error(redact(step.title));
@@ -995,7 +997,11 @@ export class Reporter implements PlaywrightReporter {
     const steps = result.steps.filter(step => step.category === 'test.step').map(function summarize(step): Data {
       return { title:redact(step.title), duration_ms:step.duration, passed:!step.error, children:step.steps.filter(s => s.category === 'test.step').map(summarize) };
     });
-    const environment = testCase.parent.project()?.name;
+    const environment = testCase.annotations.find(annotation => annotation.type === 'pinball-environment')?.description ?? testCase.parent.project()?.name;
+    const scheduleKey = testCase.annotations.find(annotation => annotation.type === 'pinball-schedule-key')?.description;
+    if (result.status === 'passed' && scheduleKey && process.env.PINBALL_DURATION_HISTORY && Number.isFinite(result.duration)) {
+      this.durations[scheduleKey] = Math.max(1, Math.round(result.duration));
+    }
     const errors = result.errors.map(e => redact(e.message ?? 'Execution failed'));
     if (result.status === 'failed' || result.status === 'timedOut' || result.status === 'interrupted') {
       if (result.status === 'failed' && errors.some(message => message.includes('PINBALL_FAILURE:'))) this.behavioralFailure = true;
@@ -1007,12 +1013,47 @@ export class Reporter implements PlaywrightReporter {
       steps, errors, attachments:runOptions.unsafeArtifacts ? result.attachments.flatMap(a => a.path ? [redact(a.path)] : []) : [] });
   }
   onEnd(result: { status: string }) {
+    this.persistDurations();
     this.emit({ type:'summary',status:result.status });
     if (result.status !== 'passed' && this.behavioralFailure && !this.infrastructureFailure) {
       // Playwright's own exit code conflates these categories. The CLI consumes the reporter status file.
       if (process.env.PINBALL_STATUS) {
         writeFileSync(process.env.PINBALL_STATUS,'assertion');
       }
+    }
+  }
+  private persistDurations() {
+    const historyPath = process.env.PINBALL_DURATION_HISTORY;
+    if (!historyPath || Object.keys(this.durations).length === 0) return;
+    try {
+      const merged: Record<string, { ms: number; runs: number }> = {};
+      if (existsSync(historyPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(historyPath, 'utf8'));
+          if (parsed && parsed.version === 1 && parsed.durations && typeof parsed.durations === 'object') {
+            for (const [key, entry] of Object.entries(parsed.durations as Record<string, Data>)) {
+              if (/^[0-9a-f]{16}$/.test(key) && entry && Number.isFinite(entry.ms) && entry.ms > 0) {
+                merged[key] = { ms: Math.round(entry.ms), runs: Math.max(1, Math.round(Number(entry.runs) || 1)) };
+              }
+            }
+          }
+        } catch {
+          // Ignore corrupt history and rebuild cleanly.
+        }
+      }
+      for (const [key, newMs] of Object.entries(this.durations)) {
+        if (!/^[0-9a-f]{16}$/.test(key)) continue;
+        const prev = merged[key];
+        const ms = prev ? Math.max(1, Math.round(0.7 * newMs + 0.3 * prev.ms)) : newMs;
+        merged[key] = { ms, runs: prev ? prev.runs + 1 : 1 };
+      }
+      const entries = Object.entries(merged);
+      const bounded = entries.length > 5000 ? Object.fromEntries(entries.slice(-5000)) : merged;
+      const tmp = historyPath + '.tmp-' + process.pid;
+      writeFileSync(tmp, JSON.stringify({ version: 1, durations: bounded }, null, 2) + '\n', { mode: 0o600 });
+      renameSync(tmp, historyPath);
+    } catch {
+      // Duration history is advisory and must never fail a test run.
     }
   }
   private emit(event: Data) {
