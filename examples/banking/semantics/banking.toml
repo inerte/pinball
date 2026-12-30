@@ -128,14 +128,14 @@ id = "transfer-screen"
 kind = "state"
 phrase = "{user} is on Transfer"
 params = { user = "Person" }
-checks = [{ call = "transfer-visible" }, { call = "send-enabled" }]
+checks = [{ call = "authenticated", user = "{user}" }, { call = "transfer-visible" }, { call = "send-enabled" }]
 
 [[operation]]
 id = "display-balance"
 kind = "observation"
 phrase = "{user} sees a balance of {amount}"
 params = { user = "Person", amount = "Money" }
-read = { op = "browser.text", locator = { testid = "balance" } }
+read = { op = "browser.text", locator = { scope = { css = 'main:has([data-testid="name"]:text-is("{user.id}"))' }, testid = "balance" } }
 compare = { equals = "{amount}", scale = 2, prefix = "$" }
 
 [[operation]]
@@ -151,7 +151,7 @@ id = "message"
 kind = "observation"
 phrase = "{user} sees {message}"
 params = { user = "Person", message = "quoted" }
-read = { op = "browser.text", locator = { role = "status" } }
+read = { op = "browser.text", locator = { scope = { css = 'main:has([data-testid="name"]:text-is("{user.id}"))' }, role = "status" } }
 compare = { equals = "{message}" }
 
 [[operation]]

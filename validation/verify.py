@@ -75,6 +75,49 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
     # Branch dependency & matrix validation.
     branched = scratch / "branching"
     shutil.copytree(branching, branched, ignore=shutil.ignore_patterns(".pinball", ".behavior", "node_modules"))
+    # An isolated failure should carry its own machine-readable code.
+    extra = branched / "semantics/zz-extra.toml"
+    focused = branched / "tests/focused.pinball"
+    for code, phrase, params, step, action in (
+        ("UNUSED_OPERATION", "I visit", "", 'op = "browser.goto", path = "/visit"', ""),
+        ("UNREACHABLE_OPERATION", "", "", 'op = "browser.goto", path = "/visit"', ""),
+        ("DUPLICATE_IMPLEMENTATION", "I visit", "", 'path = "/login", op = "browser.goto"', "I visit"),
+        ("REDUNDANT_WRAPPER", "I restore {name}", 'name = "quoted"', 'call = "save", text = "{name}"', 'I restore "A"'),
+        ("REDUNDANT_WRAPPER", "I visit", "", 'call = "login"', "I visit"),
+        ("UNUSED_PARAMETER", "I visit {name}", 'name = "quoted"', 'op = "browser.goto", path = "/visit"', 'I visit "A"'),
+    ):
+        extra.write_text('[[operation]]\nid = "extra"\nkind = "action"\n'
+                         + (f'phrase = "{phrase}"\n' if phrase else "")
+                         + f'params = {{ {params} }}\nsteps = [{{ {step} }}]\n')
+        focused.write_text('test "Focused"\nfrom "Memory created"\n'
+                           + (f'do {action}\n' if action else "")
+                           + 'expect The saved memory is "A"\n')
+        error = json.loads(run(branched, "compile", "--json", "tests/focused.pinball", code=2))
+        assert error["code"] == code and "extra" in error["message"], error
+        if code == "DUPLICATE_IMPLEMENTATION":
+            assert "login" in error["message"]
+        assert "extra" in run(branched, "vocabulary", "extra")
+
+    extra.write_text("""
+[[operation]]
+id = "extra"
+kind = "action"
+phrase = "I visit"
+steps = [{ call = "helper" }]
+[[operation]]
+id = "helper"
+kind = "action"
+steps = [{ call = "save", text = "A" }]
+""")
+    focused.unlink()
+    errors = run(branched, "check", code=2)
+    assert all(code in errors for code in ("UNUSED_OPERATION", "UNREACHABLE_OPERATION", "REDUNDANT_WRAPPER"))
+    extra.write_text(extra.read_text().replace('steps = [{ call = "helper" }]', 'steps = [{ call = "login" }, { call = "helper" }]'))
+    focused.write_text('test "Focused"\nfrom "Memory created"\ndo I visit\nexpect The saved memory is "A"\n')
+    run(branched, "check", "--test", "Edit a memory", "--shard", "1/2")
+    extra.unlink()
+    focused.unlink()
+
     branches = branched / "branches" / "account.pinball"
     original = branches.read_text()
     for change, diagnostic in (
@@ -110,7 +153,7 @@ id = "save-again"
 kind = "action"
 phrase = "I restore {text}"
 params = { text = "quoted" }
-steps = [{ call = "save", text = "{text}" }]
+steps = [{ call = "save", text = "{text}" }, { call = "memory" }]
 """)
     scenario = branched / "tests/capture.pinball"
     header = 'test "Capture"\nfrom "Memory created"\n'
@@ -122,7 +165,7 @@ steps = [{ call = "save", text = "{text}" }]
     assert steps[0]["as"] == "original"
     assert steps[1]["children"][0]["children"][0]["primitive"]["value"]["$pinballRef"] == "original"
     assert steps[2]["compare"]["equals"]["$pinballRef"] == "original"
-    scenario.write_text(header + 'expect The saved memory is "$original"\n')
+    scenario.write_text(header + remember + 'do I restore $original\nexpect The saved memory is "$original"\n')
     run(branched, "check")
     for body, diagnostic in (
         ('remember the current memory', 'expected remember'),
