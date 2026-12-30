@@ -1,7 +1,7 @@
 # Experiment 009: CDP Reconnection, Protocol Round Trips, and Device Emulation
 
-- **Status:** Implemented on `perf/cdp` (split into `D1` runtime + `D2` guest relay) — **pending `@benchmark` Matrix D measurement**
-- **Baseline:** PR #12 (`cee027a`), archived trace `perf/runs/2026-12-29-macos-m4-24gb-emilia/`
+- **Status:** D1 measured in `@benchmark` Matrix D1 & Matrix G (`100%` pass rate, `0` swap); **D2 (`8899e3d`, `runtime/managed/cdp-relay.py`) pending managed guest rebuild**
+- **Baseline:** PR #12 (`cee027a`), archived trace `perf/runs/2026-12-29-macos-m4-24gb-emilia/`; Matrix D1 & G compared interleaved against Baseline B (`6d89217`) on `perf/measurement` (`29048de`)
 
 ## Hypothesis
 
@@ -103,8 +103,45 @@ Inspecting `playwright-core/lib/coreBundle.js` exposed four concrete round-trip/
   - Branch save still sends `Target.detachFromTarget` (1); leaf teardown skips it (0).
   - Adversarial: mismatched `Browser` version and missing `webSocketDebuggerUrl` fail fast with zero WebSocket upgrades.
 
-## Pending Measurements (`@benchmark` Matrix D)
+## Measured Results (`@benchmark` on `perf/measurement` `29048de`)
 
-All full-suite Emilia numbers for D1 and D2 are **pending `@benchmark`**. No projected gains are recorded as measured results.
-- **D1:** Compare against Baseline B on `w=8` (1 cold rebuild + 5+ warm interleaved runs + 1 traced `w=8`). Key spans: `cdp.version_check`, `cdp.connect`, `cdp.emulate_device`, `browser.close`, `snapshot.restore`, `wall_s`, `tests_per_sec`, `pass_rate`. Note: `perf/scripts/microbench_cdp.mjs` calls `chromium.connectOverCDP` directly rather than `runtime/index.ts`, so screen D1 using a traced Pinball run rather than `microbench_cdp.mjs`.
-- **D2:** Rebuild managed guest image with updated `runtime/managed/cdp-relay.py` and compare D1+D2 vs D1 (same metrics; can be batched alongside Matrix E2 if isolated attribution isn't required, though separate runs are preferred).
+Measured on Mac mini M4 (`10c, 24 GiB`, macOS 27.2.1, QEMU 11.2.0 HVF, `mmap-v2`) running Emilia (`0fa43fad`, 56 scenarios / 95 executions, `w=8`, `n=5` interleaved warm runs, `0.0 MiB` swap on all warm runs, `100%` pass rate).
+
+### Matrix D1 (`B+D1` `40db5dc` vs Baseline `B` `6d89217`)
+
+Source: `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-d1/` (`matrix-d1.json`, `trace-d1-b-w8-summary.json`, `trace-d1-bd1-w8-summary.json`).
+
+| Metric | `B` (`6d89217`) | `B+D1` (`40db5dc`) | Delta |
+|---|---:|---:|---:|
+| Cold `w=3` (s) | — | 124.69 | — |
+| Warm `w=8` median (s) | **38.17** (`37.85–48.96`) | 40.32 (`38.34–41.61`) | +2.15 s (within host noise) |
+| Warm `w=8` mean (s) | 40.27 | **40.05** | -0.22 s |
+| Warm `w=8` tests/s (at med) | 2.49 | 2.36 | -5.2% |
+| Pass rate (all 13 runs) | 95/95 | 95/95 | 1,235/1,235 total |
+
+Traced `w=8` comparison (`B` `43.28s` wall / `avg_conc=7.40` vs `B+D1` `43.64s` wall / `avg_conc=7.43`, `wsReused=True` `96/96`):
+
+| Span | `B` Count | `B` Total / Med / p95 (ms) | `B+D1` Count | `B+D1` Total / Med / p95 (ms) | Total Delta |
+|---|---:|---:|---:|---:|---:|
+| `cdp.version_check` | 100 | 15,665.8 / 67.7 / 561.1 | 100 | 17,315.3 / **42.3** / 921.8 | +10.5% tot (-37.6% med, tail noise) |
+| `cdp.connect` | 99 | 18,524.1 / 129.9 / 453.0 | 96 | **16,301.2 / 119.1 / 401.0** | **-12.0% tot** (-8.3% med) |
+| `cdp.emulate_device` | 99 | 9,174.8 / 49.7 / 316.8 | 96 | 10,704.7 / 77.7 / 322.3 | +16.7% tot (noisy) |
+| `browser.close` | 99 | 1,339.5 / 11.6 / 26.8 | 96 | **574.1 / 4.6 / 13.0** | **-57.1% tot** (-60.2% med) |
+| `snapshot.restore` | 95 | 94,478.8 / 763.9 / 2,039.5 | 95 | 95,283.1 / 819.8 / 2,300.6 | +0.9% tot |
+| `reconnect.retry_sleep` | 5 | 55.0 / 10.9 / 11.9 | 5 | 55.8 / 11.3 / 11.6 | parity |
+
+### Matrix G Confirmation (`B+C+D1+E1+H` `b14cbcf` vs same-window `B` `6d89217`)
+
+Source: `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-g/` (`w=8`, `n=5`, `0.0 MiB` swap; warm med `33.67s → 33.10s`, mean `33.93s → 33.31s`, cold `104.34s`, `95/95`):
+
+| Span | `B` Total / Med (ms) | `G` Total / Med (ms) | Delta |
+|---|---:|---:|---:|
+| `cdp.version_check` | 10,376.3 / 26.5 (`n=95`) | 14,968.4 / **25.5** (`n=101`) | +44.3% tot (-4.0% med, tail noise) |
+| `cdp.connect` | 14,582.8 / 75.5 (`n=95`) | **11,197.1 / 59.2** (`n=97`) | **-23.2% tot** (-21.6% med) |
+| `cdp.emulate_device` | 6,523.5 / 39.3 (`n=95`) | **6,083.5 / 37.9** (`n=97`) | **-6.7% tot** (-3.5% med) |
+| `browser.close` | 1,020.4 / 10.8 (`n=95`) | **455.4 / 4.0** (`n=97`) | **-55.4% tot** (-62.9% med) |
+
+### Verdict
+
+- **Keep D1 (`40db5dc`).** It cleanly eliminates redundant protocol round trips (`wsReused=True` verified `96/96`), consistently cuts `cdp.connect` (`-12.0%` in D1, `-23.2%` in G) and `browser.close` (`-57.1%` in D1, `-55.4%` in G) with zero regressions and `100%` pass rate. Standalone wall-clock impact at saturated `w=8` is inside host noise because guest wakeup contention (`cdp.version_check` p95 tail spikes) dominates.
+- **D2 (`8899e3d`, `runtime/managed/cdp-relay.py`) — pending managed guest rebuild.** Could not be benchmarked in `emilia-wt-perf` because `.local/isolated` guest build inputs were absent; re-measure after the next guest image rebuild (ideally alongside Matrix E2 `ffebffc`).
