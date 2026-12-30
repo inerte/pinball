@@ -947,6 +947,12 @@ fn run_cache_key(
     Ok(format!("run-{:016x}", hash.finish()))
 }
 
+fn pinball_version() -> &'static str {
+    option_env!("PINBALL_VERSION")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 fn run(args: &[String], json_output: bool) -> Result<u8> {
     let command = args.first().map(String::as_str).unwrap_or("help");
     let mut positional = None;
@@ -1043,7 +1049,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     });
     if command == "help" || command == "--help" {
         println!(
-            "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor> [path or query] [--root DIR] [--json]"
+            "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor|version> [path or query] [--root DIR] [--json]"
         );
         println!(
             "Selection options: --test/-t FILTER, --device NAME, --affected ID, --shard INDEX/TOTAL"
@@ -1053,6 +1059,15 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             "Execution options: --no-cache, --unsafe-artifacts, --qemu-diagnostics, --redact-file PATH"
         );
         println!("Compiler timings: --timings");
+        return Ok(0);
+    }
+    if matches!(command, "version" | "--version" | "-V") {
+        let version = pinball_version();
+        if json_output {
+            println!("{}", json!({"version": version}));
+        } else {
+            println!("pinball {version}");
+        }
         return Ok(0);
     }
     if command == "doctor" {
@@ -2021,5 +2036,13 @@ mod tests {
         assert_eq!(select_shard(small.clone(), 2, 4).len(), 1);
         assert!(select_shard(small.clone(), 3, 4).is_empty());
         assert!(select_shard(small, 4, 4).is_empty());
+    }
+
+    #[test]
+    fn version_command_and_flags_succeed() {
+        assert!(!pinball_version().is_empty());
+        assert_eq!(run(&["--version".into()], false).unwrap(), 0);
+        assert_eq!(run(&["-V".into()], false).unwrap(), 0);
+        assert_eq!(run(&["version".into()], true).unwrap(), 0);
     }
 }

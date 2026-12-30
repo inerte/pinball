@@ -69,7 +69,17 @@ target/debug/pinball vocabulary --used-by confirm-transfer --root examples/banki
 
 ## Adopt in another repository
 
-Install the CLI from this checkout and pack the runtime.
+Prebuilt CLI archives (`pinball-<version>-<platform>.tar.gz` for `linux-x64`,
+`linux-arm64`, and `darwin-arm64`) and the runtime tarball
+(`pinball-runtime-<version>.tgz`) are published on
+[GitHub Releases](https://github.com/inerte/pinball/releases). You can install
+the runtime tarball directly by URL in `package.json`:
+
+```json
+"pinball-runtime": "https://github.com/inerte/pinball/releases/download/v0.1.0/pinball-runtime-0.1.0.tgz"
+```
+
+Or install the CLI from this checkout and pack the runtime locally:
 
 ```sh
 cargo install --path . --locked
