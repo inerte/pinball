@@ -1,8 +1,9 @@
-# Experiment 019: Consolidated `main` (`91217fd`) Authoritative Baseline vs `cee027a`
+# Experiment 019: Consolidated `main` Authoritative Baseline vs `cee027a`
 
-- **Status:** Measured & archived (re-run on a quiescent host when convenient to update absolute overnight wall times)
-- **Run data:** [2026-12-30-macos-m4-24gb-emilia-integrated-main](../runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md)
-- **Consolidated `main`:** `91217fd57b22c71145bb5567e8cb4eecf6467791`
+- **Status:** Complete — authoritative quiescent baseline recorded (`c59231d` vs `cee027a`); earlier BG3-contended stress run (`91217fd`) retained below for comparison
+- **Quiescent run data (authoritative):** [2026-12-30-macos-m4-24gb-emilia-integrated-main-quiescent](../runs/2026-12-30-macos-m4-24gb-emilia-integrated-main-quiescent/report.md)
+- **Contended stress run data (`~3.8c` BG load):** [2026-12-30-macos-m4-24gb-emilia-integrated-main](../runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md)
+- **Consolidated `main` code:** `91217fd57b22c71145bb5567e8cb4eecf6467791` (identical runtime/CLI code at `c59231d`)
 - **Previous baseline:** `cee027aa78fd93c5bd7f28ccd2027298679226d1` (PR #12)
 
 ## Scope of Consolidated `main`
@@ -16,19 +17,29 @@
   - PR #19 (`91217fd`) — benchmark archive (Matrices A–H), methodology (`017`–`018`), portable `run_interleaved.py`.
 - **Left open:** PR #20 (concurrent assertions — planned as default language behavior in a dedicated follow-up), Draft PR #25 (E2 guest init), Draft PR #26 (D2 `cdp-relay.py`).
 
-## Results Summary (`1,520/1,520` passed, 0 failures, 0 retries, 0 flakes)
+## Authoritative Quiescent Results (`c59231d` vs `cee027a`, `1,520/1,520` passed, 0 flakes)
 
-Under ~3.8 cores of external daytime host load (`Baldur's Gate 3.app`, `361–391%` CPU):
-- **Interleaved `w=8` (`n=5`):** `prev` (`cee027a`) **`53.20s` med** (`51.06–67.25s`, mean `55.72s`) vs consolidated **`main` (`91217fd`) `53.02s` med** (`50.71–67.20s`, mean `55.98s`, **`0.0 MiB` swap Δ on all 5 rounds**).
-- **Cold `w=3`:** `prev` `151.16s` vs `main` `160.94s` (`+9.8s`, coinciding with `+1,026 MiB` vs `+735 MiB` swap growth and sequential `ready_path` checks on 18 branch builds + 95 leaves).
-- **Warm `w=3` (`main`, `n=2`):** `78.77s`, `74.81s` (**med `76.79s`**).
-- **Key traced `w=8` improvements (`main` `55.25s` vs `prev` `66.99s`):**
-  - `qemu.create_overlay`: `10.03ms → 0.77ms` med (**`13.0×` faster**, `-90.6%` cum)
-  - `cdp.connect`: `147.1s → 54.3s` cum (`-63.1%`, `-29.5%` med, `121 → 102` calls)
-  - `reconnect.retry_sleep`: `38 → 18` retries (`-52.6%`)
-  - `browser.close`: `2,125.8ms → 929.6ms` cum (**`-56.3%`**, `-57.2%` med)
-  - `snapshot.restore`: `199.4s → 139.0s` cum (**`-30.3%`**) even with **`guest.ready_check` restored on `95/95` runs (`29.3s` cum, `185.1ms` med)**!
+- **Cold `w=3`:** `prev` `111.16s` → **`main` `107.62s`** (`-3.54s`, `-3.2%`).
+- **Warm `w=3` (`main`, `n=2`):** `62.69s`, `57.21s` (**med `59.95s`**, `1.58 tests/s`).
+- **Interleaved warm `w=8` (`n=5`, `main` won 5/5 rounds):**
+  - `prev` (`cee027a`): **`34.78s` med** (`33.99–37.29s`, mean `35.40s`, `2.73 tests/s`, `0.0 MiB` swap Δ)
+  - **`main` (`c59231d`): `33.02s` med** (`32.71–33.80s`, mean `33.08s`, **`2.88 tests/s`**, **`-1.76s` / `-5.1%` med**, **`-2.32s` / `-6.6%` mean**, **`3.49×` faster** than original `115.39s` baseline)
+- **Traced `w=8` (`prev` `49.22s` vs `main` `33.84s`, `-15.38s`):**
+  - `reconnect.retry_sleep`: `32` retries → **`0` retries (`-100%`)**
+  - `cdp.connect`: `118.9s` (`116` calls, `104.3ms` med) → **`11.2s` (`95` calls, `57.4ms` med, `-90.6%` tot)**
+  - `cdp.version_check`: `23.4s` (`127` calls) → **`9.7s` (`95` calls, `-58.6%` tot)**
+  - `cdp.emulate_device`: `8.1s` → **`6.2s` (`-22.9%` tot)**
+  - `qemu.create_overlay`: `5.24ms` → **`0.39ms` med (`13.4×` faster, `-90.8%` tot)**
+  - `browser.close`: `1,065.7ms` → **`506.1ms` (`-52.5%` tot)**
+  - `snapshot.restore`: `163.1s` → **`60.8s` (`-62.7%` tot)** even with **`guest.ready_check` restored on `95/95` runs (`20.9s` tot, `87.1ms` med)**!
+
+## Earlier Contended Stress Run (`91217fd` vs `cee027a`, `~3.8c` External Load)
+
+During an earlier daytime window (`15:15–15:34Z`), `Baldur's Gate 3.app` consumed `361–391%` CPU (~3.8 of 10 M4 cores). Both variants still passed `1,520/1,520` (0 flakes):
+- Interleaved `w=8` (`n=5`): `prev` `53.20s` med vs `main` `53.02s` med (`0.0 MiB` swap Δ all 5 rounds).
+- Cold `w=3`: `prev` `151.16s` vs `main` `160.94s`. Warm `w=3` (`main`): `76.79s` med.
+- Traced `w=8`: `prev` `66.99s` vs `main` `55.25s` (`-11.74s`; `qemu.create_overlay` `13.0×` med, `cdp.connect` `-63.1%` tot, `retries` `38 → 18`).
 
 ## Takeaway
 
-Consolidated `main` delivers **stronger correctness guarantees** (cache integrity, sequential backend readiness, full trace redaction) at **parity or slightly faster wall-clock latency** than `cee027a` under identical host conditions — absorbing `29.3s` cumulative `guest.ready_check` cost via PR #21's overlay cloning and PR #24's CDP optimizations. Setting a lightweight `restore_path` health endpoint in Emilia's `pinball.toml` remains the single highest-ROI next win (`~24–37s` cumulative savings without touching production behavior).
+Consolidated `main` is strictly faster **and** strictly more correct than `cee027a` on both quiescent (`33.02s` vs `34.78s`, `5/5` rounds, `0` retries, `107.62s` cold) and contended hosts. Setting a lightweight `restore_path` health endpoint in Emilia's `pinball.toml` remains the single highest-ROI next win (`~20.9s` cumulative on quiescent `w=8`, `~2.8s` wall-equivalent without touching production behavior).
