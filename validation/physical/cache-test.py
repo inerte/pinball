@@ -369,7 +369,7 @@ with tempfile.TemporaryDirectory() as temporary:
         assert ensure_overlay_template(cache, t_key, t_backing) == created
         assert mock_create.call_count == 1
 
-# Verify Machine.__init__ sets cache.no-flush=on only for ephemeral_disk=True.
+# Verify Machine.__init__ preserves durable QCOW2 block flush semantics (cache.no-flush=on deferred).
 from contextlib import ExitStack as _ExitStack
 
 class FakeProc:
@@ -410,34 +410,27 @@ class FakeSocket:
     def makefile(self, _mode):
         return FakeControl([b'{"QMP": {}}\n', b'{"return": {}}\n'])
 
-def capture_blockdev(ephemeral_disk):
-    captured = []
-    def fake_popen(cmd, **_kwargs):
-        captured.append(cmd)
-        return FakeProc()
-    cfg = {
-        "cdp_port": 9223,
-        "app_port": 8080,
-        "memory_mib": 2048,
-        "cpus": 2,
-        "kernel": "/k",
-        "initrd": "/i",
-        "kernel_args": "console=ttyAMA0",
-    }
-    with tempfile.TemporaryDirectory() as tmp:
-        with _ExitStack() as stack, \
-             patch("qemu.free_port", side_effect=[40001, 40002]), \
-             patch("qemu.subprocess.Popen", side_effect=fake_popen), \
-             patch("qemu.socket.socket", side_effect=FakeSocket):
-            qemu_module.Machine(
-                stack, cfg, Path(tmp) / "disk.qcow2", tmp,
-                incoming=True, ephemeral_disk=ephemeral_disk,
-            )
-    cmd = captured[0]
-    return cmd[cmd.index("-blockdev") + 1]
-
-assert "cache.no-flush=on" in capture_blockdev(True)
-assert "cache.no-flush=on" not in capture_blockdev(False)
+captured_cmds = []
+def fake_popen(cmd, **_kwargs):
+    captured_cmds.append(cmd)
+    return FakeProc()
+cfg_dur = {
+    "cdp_port": 9223,
+    "app_port": 8080,
+    "memory_mib": 2048,
+    "cpus": 2,
+    "kernel": "/k",
+    "initrd": "/i",
+    "kernel_args": "console=ttyAMA0",
+}
+with tempfile.TemporaryDirectory() as tmp:
+    with _ExitStack() as stack, \
+         patch("qemu.free_port", side_effect=[40001, 40002]), \
+         patch("qemu.subprocess.Popen", side_effect=fake_popen), \
+         patch("qemu.socket.socket", side_effect=FakeSocket):
+        qemu_module.Machine(stack, cfg_dur, Path(tmp) / "disk.qcow2", tmp, incoming=True)
+blockdev_arg = captured_cmds[0][captured_cmds[0].index("-blockdev") + 1]
+assert "cache.no-flush=on" not in blockdev_arg, blockdev_arg
 
 # Verify Worker.save() refuses ephemeral_disk=True even when USE_MMAP_RAM is False (Linux path).
 guard_worker = Worker.__new__(Worker)

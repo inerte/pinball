@@ -523,7 +523,6 @@ class Machine:
         mock_data_port=None,
         ram_path=None,
         ram_share=False,
-        ephemeral_disk=False,
     ):
         qmp = Path(control_dir) / "qmp"
         services = {"cdp": config["cdp_port"], "http": config["app_port"]}
@@ -567,13 +566,8 @@ class Machine:
             "qemu.process_start",
             incoming=incoming,
             shared_ram=self.use_shared_ram,
-            ephemeral_disk=bool(ephemeral_disk),
         ) as start_args:
-            blockdev = (
-                f"driver=qcow2,node-name=disk,cache.no-flush=on,file.driver=file,file.filename={image}"
-                if ephemeral_disk
-                else f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}"
-            )
+            blockdev = f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}"
             log = stack.enter_context(tempfile.TemporaryFile())
             self.process = subprocess.Popen([
                 host_info["qemu_bin"], *machine_args,
@@ -1218,7 +1212,6 @@ class Worker:
                 mock_data_port=mock_data_port,
                 ram_path=ram_path,
                 ram_share=ram_share,
-                ephemeral_disk=ephemeral_disk,
             )
             if vmstate is not None:
                 self.machine.load_state(vmstate)

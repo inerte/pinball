@@ -2,7 +2,7 @@
 
 - **Branch:** `perf/virtualization` (branched from `cee027a`, merged PR #12)
 - **Matrix slot:** E (to be benchmarked on top of corrected Baseline B by `@benchmark`)
-- **Status:** Implemented, `@verifier`-approved (`#52`), and **Matrix E1 + E3 measured by `@benchmark` (`#43`, `#47`, `#51`)**; E2 (`ffebffc`, Exp 012) remains pending a managed guest rebuild.
+- **Status:** Consolidated in PR #21 — **landed:** native macOS `clonefile(2)` + portable fallback, `ensure_overlay_template()` locking/pre-creation integrated with PR #23's sidecar validation & strict integrity mode, and `Worker.save()` `ephemeral_disk` guard; **deferred:** `cache.no-flush=on` (zero net wall gain in Matrix E1, avoids weakening guest flush durability semantics) and E2 (`runtime/managed/init`, split to Draft PR #25 pending managed guest rebuild & measurement); **rejected:** E3 (`cpus=1`, `+10.0%` slower at `w=8`).
 
 > [!NOTE]
 > Section 1 analyzes the archived PR #12 baseline traces in `perf/runs/2026-12-29-macos-m4-24gb-emilia/`. Section 6 reports measured same-window interleaved Matrix E1, E3, and Matrix G results archived on `perf/measurement` (`29048de`) in `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-{e1,e3,g}/`.
@@ -69,11 +69,9 @@ All changes are confined to `runtime/qemu.py` (+ regression tests in `validation
    - Pre-creates `overlay-template.qcow2` best-effort in `save()` immediately after `publish()` returns (while holding `key`'s `LOCK_EX`, after releasing `quota.lock`), eliminating the first-warm-run race and `316ms` tail spike. Cleans up temp files on error.
    - **Coordination note (`#16`):** Composes cleanly with `@correctness`'s `overlay-template.json` sidecar and `PINBALL_STRICT_INTEGRITY=1` bypass on integration.
 
-3. **Disposable Leaf Overlay `cache.no-flush=on` (`runtime/qemu.py:Machine.__init__`, `Worker.boot`)**
-   - Adds `ephemeral_disk=False` to `Machine.__init__`. When `ephemeral_disk=True`, passes `cache.no-flush=on` on `-blockdev driver=qcow2`.
-   - `Worker.boot()` sets `ephemeral_disk = not writable_ram` (confirmed in `runtime/index.ts:827,835,906,915` that branch builds always pass `writable_ram=True` on both macOS and Linux; leaf test clones always pass `writable_ram=False`). Branch snapshots keep default full flush durability plus `shutdown()` + `os.fsync()` in `publish()`.
-   - Logs `ephemeral_disk` in the `qemu.process_start` trace span.
-   - **Correctness risk:** Zero for disposable test clones (deleted after `SIGKILL`; never published as snapshots). Guest page cache/ext4/SQLite semantics remain intact.
+3. **Disposable Leaf Overlay `cache.no-flush=on` (DEFERRED during consolidation — NOT merged in PR #21)**
+   - Experimentally tested in Matrix E1 (`4d86b96`): passing `cache.no-flush=on` on `-blockdev driver=qcow2` when `ephemeral_disk=True` showed zero net wall-clock gain at saturated `w=8` (and did not reduce disk I/O or IOPS). Deferred because it was not shown to preserve every durability semantic an application test might intend to verify.
+   - Retained on `main`: `self.ephemeral_disk = not writable_ram` tracked on `Worker` (reset in `stop()`) and rejected in `Worker.save()` on both macOS and Linux.
 
 *Note on cache invalidation:* Editing `runtime/qemu.py` changes `identity.provider`, so Matrix E requires 1 cold rebuild during benchmarking.
 
@@ -133,7 +131,7 @@ Archived on `perf/measurement` (`29048de`): `perf/runs/2026-12-30-macos-m4-24gb-
 
 *Cross-window shift note:* Same-commit `B` dropped from `38.02s` (Window #4, `38 GiB` free disk) to `33.90s` (Window #6, `66 GiB` free disk), confirming why same-window interleaved A/B was essential.
 
-*Verdict:* Keep `libc.clonefile(2)` + `ensure_overlay_template()` + `cache.no-flush=on` guard (`8799288` adds `self.ephemeral_disk` rejection in `save()`, which must be cherry-picked into the Matrix G integration commit `b14cbcf`). Overlay creation dropped **`20.4×`** (`5.51ms → 0.27ms`, max `1.23ms`), though `cache.no-flush=on` alone showed zero end-to-end wall win at saturated `w=8` (consistent with QEMU representing only ~5% of total runtime).
+*Verdict:* Land `libc.clonefile(2)` + `ensure_overlay_template()` (integrated with PR #23's `overlay-template.json` sidecar + `strict_integrity()`) + `self.ephemeral_disk` guard in `Worker.save()`. **Defer `cache.no-flush=on`** (no net wall gain at saturated `w=8` and avoids weakening durability semantics that an app test may rely on). Overlay creation dropped **`20.4×`** (`5.51ms → 0.27ms`, max `1.23ms`).
 
 ### Matrix E3 (`cpus=1` vs `cpus=2` on `B+E1`, `memory_mib=2048`, `1,520/1,520` passed, `0.0 MiB` swap)
 
@@ -155,5 +153,6 @@ Per-round interleaved pairs (`w=8`): `c2` beat `c1` in **5/5 rounds** (`+2.75s`,
 
 ### Still Pending (Not Runnable on Current `emilia-wt-perf` Host)
 
-- **E2 (`ffebffc`, Exp 012 — `runtime/managed/init` `/dev/shm` + headless Chromium flags):** Requires managed guest rebuild (`.local/isolated` absent in `emilia-wt-perf`).
-- **Optional single-VM screening:** Omitting `-kernel`/`-initrd`/`-append` with `-incoming defer` on QEMU 11.2 ARM64 `virt-11.2`, and isolating `cache.no-flush=on` on write-heavy SQLite fixtures.
+- **E2 (`ffebffc`, Exp 012 — `runtime/managed/init` `/dev/shm` + headless Chromium flags):** Split to **Draft PR #25** (`perf/virtualization-guest-init-draft`) pending a managed guest rebuild and Emilia measurement.
+- **`cache.no-flush=on` on disposable leaf overlays:** Deferred from PR #21 (revisit only if an isolated write-heavy benchmark demonstrates a win without weakening test-verified durability semantics).
+- **Optional single-VM screening:** Omitting `-kernel`/`-initrd`/`-append` with `-incoming defer` on QEMU 11.2 ARM64 `virt-11.2`.
