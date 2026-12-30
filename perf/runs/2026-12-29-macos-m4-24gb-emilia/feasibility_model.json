@@ -1,0 +1,209 @@
+{
+  "n_tests": 100,
+  "measured_anchors": {
+    "stage1_baseline_w3_wall_s": 115.39,
+    "stage1_sweep_w8_wall_s": 51.059,
+    "vm_ready_current_ms": 144.7,
+    "vm_ready_fast_ms": 81.0,
+    "guest_footprint_mb": 234.0,
+    "batch1_w3_wall_s": 64.471,
+    "batch1_w8_wall_s": 44.036,
+    "batch2_w3_wall_s": 60.89,
+    "batch2_w8_wall_s": 37.79,
+    "prewarm_wait_ms": 0.01
+  },
+  "projections": [
+    {
+      "scenario": "M4 24GB - Stage 1 Baseline (w=3, measured ~89.5s)",
+      "machine": "Mac mini M4 (10c, 24GB)",
+      "workers": 3,
+      "estimated_wall_s": 93.58,
+      "meets_10s_goal": false,
+      "est_active_ram_gb": 2.7,
+      "inputs": {
+        "startup_s": 2.0,
+        "restore_s": 0.68,
+        "test_body_s": 1.54,
+        "dispose_s": 0.5,
+        "efficiency": 0.99,
+        "longest_test_s": 7.3
+      }
+    },
+    {
+      "scenario": "M4 24GB - Batch 1 Actual (w=8, measured 44.1s)",
+      "machine": "Mac mini M4 (10c, 24GB)",
+      "workers": 8,
+      "estimated_wall_s": 47.16,
+      "meets_10s_goal": false,
+      "est_active_ram_gb": 6.0,
+      "inputs": {
+        "startup_s": 1.1,
+        "restore_s": 0.9,
+        "test_body_s": 2.48,
+        "dispose_s": 0.01,
+        "efficiency": 0.92,
+        "longest_test_s": 8.9
+      }
+    },
+    {
+      "scenario": "M4 24GB - Batch 2 Actual (w=8, measured 37.8s)",
+      "machine": "Mac mini M4 (10c, 24GB)",
+      "workers": 8,
+      "estimated_wall_s": 38.5,
+      "meets_10s_goal": false,
+      "est_active_ram_gb": 5.3,
+      "inputs": {
+        "startup_s": 1.0,
+        "restore_s": 0.56,
+        "test_body_s": 2.25,
+        "dispose_s": 0.01,
+        "efficiency": 0.94,
+        "longest_test_s": 8.2
+      }
+    },
+    {
+      "scenario": "M4 24GB - Batch 2 + App 3s chatPoller Fix + Batched Checks (w=8)",
+      "machine": "Mac mini M4 (10c, 24GB)",
+      "workers": 8,
+      "estimated_wall_s": 27.86,
+      "meets_10s_goal": false,
+      "est_active_ram_gb": 5.3,
+      "inputs": {
+        "startup_s": 1.0,
+        "restore_s": 0.56,
+        "test_body_s": 1.45,
+        "dispose_s": 0.01,
+        "efficiency": 0.94,
+        "longest_test_s": 4.2
+      }
+    },
+    {
+      "scenario": "M4 24GB - + Lightest Guest (no CDP thrash, w=8)",
+      "machine": "Mac mini M4 (10c, 24GB)",
+      "workers": 8,
+      "estimated_wall_s": 18.19,
+      "meets_10s_goal": false,
+      "est_active_ram_gb": 5.3,
+      "inputs": {
+        "startup_s": 1.0,
+        "restore_s": 0.2,
+        "test_body_s": 1.0,
+        "dispose_s": 0.01,
+        "efficiency": 0.88,
+        "longest_test_s": 2.8
+      }
+    },
+    {
+      "scenario": "M4 Max 64GB - Full Stack Optimized (w=16)",
+      "machine": "Apple M4 Max (16c, 64GB)",
+      "workers": 16,
+      "estimated_wall_s": 10.29,
+      "meets_10s_goal": false,
+      "est_active_ram_gb": 8.5,
+      "inputs": {
+        "startup_s": 1.0,
+        "restore_s": 0.2,
+        "test_body_s": 0.95,
+        "dispose_s": 0.01,
+        "efficiency": 0.78,
+        "longest_test_s": 2.5
+      }
+    },
+    {
+      "scenario": "M4 Ultra 128GB - Full Stack Optimized (w=32)",
+      "machine": "Apple M4 Ultra (32c, 128GB)",
+      "workers": 32,
+      "estimated_wall_s": 6.18,
+      "meets_10s_goal": true,
+      "est_active_ram_gb": 16.0,
+      "inputs": {
+        "startup_s": 1.0,
+        "restore_s": 0.2,
+        "test_body_s": 0.95,
+        "dispose_s": 0.01,
+        "efficiency": 0.7,
+        "longest_test_s": 2.5
+      }
+    },
+    {
+      "scenario": "Linux KVM 64 vCPU 256GB - Full Stack (w=32)",
+      "machine": "Linux KVM (64 vCPU, 256GB)",
+      "workers": 32,
+      "estimated_wall_s": 6.71,
+      "meets_10s_goal": true,
+      "est_active_ram_gb": 16.0,
+      "inputs": {
+        "startup_s": 1.5,
+        "restore_s": 0.24,
+        "test_body_s": 0.95,
+        "dispose_s": 0.01,
+        "efficiency": 0.72,
+        "longest_test_s": 2.6
+      }
+    },
+    {
+      "scenario": "Linux KVM 64 vCPU 256GB - Full Stack (w=64)",
+      "machine": "Linux KVM (64 vCPU, 256GB)",
+      "workers": 64,
+      "estimated_wall_s": 4.52,
+      "meets_10s_goal": true,
+      "est_active_ram_gb": 30.0,
+      "inputs": {
+        "startup_s": 1.5,
+        "restore_s": 0.24,
+        "test_body_s": 0.95,
+        "dispose_s": 0.01,
+        "efficiency": 0.62,
+        "longest_test_s": 2.7
+      }
+    },
+    {
+      "scenario": "Cluster 4x M4 24GB (25 tests/node, w=8)",
+      "machine": "4x Mac mini M4 (24GB)",
+      "workers": 32,
+      "estimated_wall_s": 6.11,
+      "meets_10s_goal": true,
+      "est_active_ram_gb": 5.3,
+      "inputs": {
+        "startup_s": 1.5,
+        "restore_s": 0.2,
+        "test_body_s": 1.0,
+        "dispose_s": 0.01,
+        "efficiency": 0.82,
+        "longest_test_s": 2.8
+      }
+    },
+    {
+      "scenario": "Cluster 8x M4 24GB (13 tests/node, w=8)",
+      "machine": "8x Mac mini M4 (24GB)",
+      "workers": 64,
+      "estimated_wall_s": 4.51,
+      "meets_10s_goal": true,
+      "est_active_ram_gb": 5.3,
+      "inputs": {
+        "startup_s": 1.5,
+        "restore_s": 0.2,
+        "test_body_s": 1.0,
+        "dispose_s": 0.01,
+        "efficiency": 0.82,
+        "longest_test_s": 2.8
+      }
+    },
+    {
+      "scenario": "Cluster 4x Linux KVM 32 vCPU (25 tests/node)",
+      "machine": "4x Linux KVM (32 vCPU)",
+      "workers": 100,
+      "estimated_wall_s": 4.35,
+      "meets_10s_goal": true,
+      "est_active_ram_gb": 12.0,
+      "inputs": {
+        "startup_s": 1.5,
+        "restore_s": 0.24,
+        "test_body_s": 0.95,
+        "dispose_s": 0.01,
+        "efficiency": 0.82,
+        "longest_test_s": 2.6
+      }
+    }
+  ]
+}

@@ -1,0 +1,543 @@
+{
+  "summary": {
+    "prewarm_p4_wait_med_ms": 0.01,
+    "ondemand_w8_wait_med_ms": 135.55
+  },
+  "runs": [
+    {
+      "label": "ondemand_w6_sync",
+      "workers": 6,
+      "pool_size": 0,
+      "async_dispose": false,
+      "workload_len": 24,
+      "completed": 24,
+      "errors": [],
+      "wall_s": 5.649,
+      "tests_per_sec": 4.25,
+      "interactive_wait_ms": {
+        "count": 24,
+        "min_ms": 90.82,
+        "median_ms": 119.55,
+        "p95_ms": 134.09,
+        "max_ms": 139.12,
+        "mean_ms": 118.92
+      },
+      "total_restore_cost_ms": {
+        "count": 24,
+        "min_ms": 86.98,
+        "median_ms": 111.74,
+        "p95_ms": 127.82,
+        "max_ms": 132.73,
+        "mean_ms": 112.21
+      },
+      "browser_step_ms": {
+        "count": 24,
+        "min_ms": 420.77,
+        "median_ms": 1254.51,
+        "p95_ms": 2163.18,
+        "max_ms": 2699.14,
+        "mean_ms": 1162.78
+      },
+      "host_metrics": {
+        "sample_count": 20,
+        "qemu_count_max": 6,
+        "qemu_cpu_pct": {
+          "count": 20,
+          "total": 2665.2,
+          "min": 0.0,
+          "mean": 133.26,
+          "median": 136.4,
+          "p95": 197.75,
+          "max": 257.6
+        },
+        "qemu_rss_mib": {
+          "count": 20,
+          "total": 41215.25,
+          "min": 0.0,
+          "mean": 2060.76,
+          "median": 2144.16,
+          "p95": 3004.5,
+          "max": 3064.69
+        },
+        "total_tracked_cpu_pct": {
+          "count": 20,
+          "total": 5239.4,
+          "min": 21.0,
+          "mean": 261.97,
+          "median": 255.45,
+          "p95": 510.81,
+          "max": 566.2
+        },
+        "mem_free_pct": {
+          "count": 20,
+          "total": 1067,
+          "min": 52,
+          "mean": 53.35,
+          "median": 53.0,
+          "p95": 54.0,
+          "max": 54
+        },
+        "disk_io_mb_s": {
+          "count": 5,
+          "total": 4447.83,
+          "min": 669.11,
+          "mean": 889.57,
+          "median": 821.73,
+          "p95": 1195.01,
+          "max": 1245.01
+        },
+        "disk_io_tps": {
+          "count": 5,
+          "total": 198955.0,
+          "min": 29409.0,
+          "mean": 39791.0,
+          "median": 37602.0,
+          "p95": 57839.0,
+          "max": 62273.0
+        },
+        "swap_start_mib": 14154.06,
+        "swap_end_mib": 14154.06,
+        "swap_delta_mib": 0.0,
+        "vm_page_size": 16384,
+        "vm_delta": {
+          "Pageins": 304508,
+          "Pageouts": 0,
+          "Swapins": 20,
+          "Swapouts": 0,
+          "Compressions": 0,
+          "Decompressions": 22484
+        },
+        "pageout_mib": 0.0,
+        "swapout_mib": 0.0
+      }
+    },
+    {
+      "label": "prewarm_p2_w6_async",
+      "workers": 6,
+      "pool_size": 2,
+      "async_dispose": true,
+      "workload_len": 24,
+      "completed": 24,
+      "errors": [],
+      "wall_s": 2.971,
+      "tests_per_sec": 8.08,
+      "interactive_wait_ms": {
+        "count": 24,
+        "min_ms": 0.0,
+        "median_ms": 0.01,
+        "p95_ms": 282.88,
+        "max_ms": 317.23,
+        "mean_ms": 49.38
+      },
+      "total_restore_cost_ms": {
+        "count": 24,
+        "min_ms": 80.13,
+        "median_ms": 137.27,
+        "p95_ms": 165.33,
+        "max_ms": 175.78,
+        "mean_ms": 130.17
+      },
+      "browser_step_ms": {
+        "count": 24,
+        "min_ms": 370.15,
+        "median_ms": 631.49,
+        "p95_ms": 915.9,
+        "max_ms": 929.26,
+        "mean_ms": 654.01
+      },
+      "host_metrics": {
+        "sample_count": 10,
+        "qemu_count_max": 9,
+        "qemu_cpu_pct": {
+          "count": 10,
+          "total": 2041.2,
+          "min": 0.0,
+          "mean": 204.12,
+          "median": 181.1,
+          "p95": 372.76,
+          "max": 425.1
+        },
+        "qemu_rss_mib": {
+          "count": 10,
+          "total": 25896.8,
+          "min": 0.0,
+          "mean": 2589.68,
+          "median": 2816.68,
+          "p95": 4179.6,
+          "max": 4537.36
+        },
+        "total_tracked_cpu_pct": {
+          "count": 10,
+          "total": 4196.5,
+          "min": 8.2,
+          "mean": 419.65,
+          "median": 401.2,
+          "p95": 698.51,
+          "max": 741.4
+        },
+        "mem_free_pct": {
+          "count": 10,
+          "total": 522,
+          "min": 50,
+          "mean": 52.2,
+          "median": 52.0,
+          "p95": 54.0,
+          "max": 54
+        },
+        "disk_io_mb_s": {
+          "count": 2,
+          "total": 624.3,
+          "min": 187.68,
+          "mean": 312.15,
+          "median": 312.15,
+          "p95": 424.17,
+          "max": 436.62
+        },
+        "disk_io_tps": {
+          "count": 2,
+          "total": 28966.0,
+          "min": 8840.0,
+          "mean": 14483.0,
+          "median": 14483.0,
+          "p95": 19561.7,
+          "max": 20126.0
+        },
+        "swap_start_mib": 14154.06,
+        "swap_end_mib": 14154.06,
+        "swap_delta_mib": 0.0,
+        "vm_page_size": 16384,
+        "vm_delta": {
+          "Pageins": 54970,
+          "Pageouts": 8,
+          "Swapins": 8,
+          "Swapouts": 0,
+          "Compressions": 121848,
+          "Decompressions": 15028
+        },
+        "pageout_mib": 0.12,
+        "swapout_mib": 0.0
+      }
+    },
+    {
+      "label": "prewarm_p4_w6_async",
+      "workers": 6,
+      "pool_size": 4,
+      "async_dispose": true,
+      "workload_len": 24,
+      "completed": 24,
+      "errors": [],
+      "wall_s": 2.884,
+      "tests_per_sec": 8.32,
+      "interactive_wait_ms": {
+        "count": 24,
+        "min_ms": 0.0,
+        "median_ms": 0.01,
+        "p95_ms": 206.02,
+        "max_ms": 255.36,
+        "mean_ms": 36.58
+      },
+      "total_restore_cost_ms": {
+        "count": 24,
+        "min_ms": 89.54,
+        "median_ms": 132.68,
+        "p95_ms": 210.9,
+        "max_ms": 241.12,
+        "mean_ms": 141.37
+      },
+      "browser_step_ms": {
+        "count": 24,
+        "min_ms": 348.42,
+        "median_ms": 673.0,
+        "p95_ms": 861.09,
+        "max_ms": 904.93,
+        "mean_ms": 642.02
+      },
+      "host_metrics": {
+        "sample_count": 10,
+        "qemu_count_max": 13,
+        "qemu_cpu_pct": {
+          "count": 10,
+          "total": 2266.5,
+          "min": 0.0,
+          "mean": 226.65,
+          "median": 248.35,
+          "p95": 334.76,
+          "max": 349.3
+        },
+        "qemu_rss_mib": {
+          "count": 10,
+          "total": 34266.98,
+          "min": 0.0,
+          "mean": 3426.7,
+          "median": 3853.68,
+          "p95": 4757.59,
+          "max": 4869.94
+        },
+        "total_tracked_cpu_pct": {
+          "count": 10,
+          "total": 4469.9,
+          "min": 11.8,
+          "mean": 446.99,
+          "median": 471.05,
+          "p95": 650.38,
+          "max": 709.6
+        },
+        "mem_free_pct": {
+          "count": 10,
+          "total": 484,
+          "min": 47,
+          "mean": 48.4,
+          "median": 48.0,
+          "p95": 50.0,
+          "max": 50
+        },
+        "disk_io_mb_s": {
+          "count": 2,
+          "total": 428.54,
+          "min": 130.49,
+          "mean": 214.27,
+          "median": 214.27,
+          "p95": 289.67,
+          "max": 298.05
+        },
+        "disk_io_tps": {
+          "count": 2,
+          "total": 18836.0,
+          "min": 5756.0,
+          "mean": 9418.0,
+          "median": 9418.0,
+          "p95": 12713.8,
+          "max": 13080.0
+        },
+        "swap_start_mib": 14154.06,
+        "swap_end_mib": 14154.06,
+        "swap_delta_mib": 0.0,
+        "vm_page_size": 16384,
+        "vm_delta": {
+          "Pageins": 36434,
+          "Pageouts": 0,
+          "Swapins": 4,
+          "Swapouts": 0,
+          "Compressions": 106318,
+          "Decompressions": 56045
+        },
+        "pageout_mib": 0.0,
+        "swapout_mib": 0.0
+      }
+    },
+    {
+      "label": "ondemand_w8_sync",
+      "workers": 8,
+      "pool_size": 0,
+      "async_dispose": false,
+      "workload_len": 24,
+      "completed": 24,
+      "errors": [],
+      "wall_s": 2.345,
+      "tests_per_sec": 10.24,
+      "interactive_wait_ms": {
+        "count": 24,
+        "min_ms": 113.41,
+        "median_ms": 135.55,
+        "p95_ms": 176.08,
+        "max_ms": 182.76,
+        "mean_ms": 139.36
+      },
+      "total_restore_cost_ms": {
+        "count": 24,
+        "min_ms": 103.09,
+        "median_ms": 128.38,
+        "p95_ms": 169.05,
+        "max_ms": 172.03,
+        "mean_ms": 130.72
+      },
+      "browser_step_ms": {
+        "count": 24,
+        "min_ms": 474.7,
+        "median_ms": 568.26,
+        "p95_ms": 720.51,
+        "max_ms": 726.35,
+        "mean_ms": 593.89
+      },
+      "host_metrics": {
+        "sample_count": 8,
+        "qemu_count_max": 8,
+        "qemu_cpu_pct": {
+          "count": 8,
+          "total": 1841.2,
+          "min": 0.0,
+          "mean": 230.15,
+          "median": 268.7,
+          "p95": 297.67,
+          "max": 301.1
+        },
+        "qemu_rss_mib": {
+          "count": 8,
+          "total": 20090.16,
+          "min": 0.0,
+          "mean": 2511.27,
+          "median": 2883.52,
+          "p95": 3426.59,
+          "max": 3553.86
+        },
+        "total_tracked_cpu_pct": {
+          "count": 8,
+          "total": 3709.9,
+          "min": 22.0,
+          "mean": 463.74,
+          "median": 529.5,
+          "p95": 719.34,
+          "max": 736.7
+        },
+        "mem_free_pct": {
+          "count": 8,
+          "total": 392,
+          "min": 49,
+          "mean": 49,
+          "median": 49.0,
+          "p95": 49.0,
+          "max": 49
+        },
+        "disk_io_mb_s": {
+          "count": 2,
+          "total": 213.69,
+          "min": 105.8,
+          "mean": 106.84,
+          "median": 106.84,
+          "p95": 107.79,
+          "max": 107.89
+        },
+        "disk_io_tps": {
+          "count": 2,
+          "total": 8608.0,
+          "min": 4068.0,
+          "mean": 4304.0,
+          "median": 4304.0,
+          "p95": 4516.4,
+          "max": 4540.0
+        },
+        "swap_start_mib": 14154.06,
+        "swap_end_mib": 14154.06,
+        "swap_delta_mib": 0.0,
+        "vm_page_size": 16384,
+        "vm_delta": {
+          "Pageins": 16758,
+          "Pageouts": 0,
+          "Swapins": 8,
+          "Swapouts": 0,
+          "Compressions": 0,
+          "Decompressions": 19122
+        },
+        "pageout_mib": 0.0,
+        "swapout_mib": 0.0
+      }
+    },
+    {
+      "label": "prewarm_p4_w8_async",
+      "workers": 8,
+      "pool_size": 4,
+      "async_dispose": true,
+      "workload_len": 24,
+      "completed": 24,
+      "errors": [],
+      "wall_s": 2.881,
+      "tests_per_sec": 8.33,
+      "interactive_wait_ms": {
+        "count": 24,
+        "min_ms": 0.0,
+        "median_ms": 0.01,
+        "p95_ms": 243.61,
+        "max_ms": 252.55,
+        "mean_ms": 53.99
+      },
+      "total_restore_cost_ms": {
+        "count": 24,
+        "min_ms": 84.33,
+        "median_ms": 139.59,
+        "p95_ms": 277.22,
+        "max_ms": 282.01,
+        "mean_ms": 154.59
+      },
+      "browser_step_ms": {
+        "count": 24,
+        "min_ms": 406.84,
+        "median_ms": 943.63,
+        "p95_ms": 1171.92,
+        "max_ms": 1372.25,
+        "mean_ms": 874.64
+      },
+      "host_metrics": {
+        "sample_count": 9,
+        "qemu_count_max": 15,
+        "qemu_cpu_pct": {
+          "count": 9,
+          "total": 2661.1,
+          "min": 0.0,
+          "mean": 295.68,
+          "median": 308.5,
+          "p95": 466.7,
+          "max": 478.1
+        },
+        "qemu_rss_mib": {
+          "count": 9,
+          "total": 34145.89,
+          "min": 0.0,
+          "mean": 3793.99,
+          "median": 3942.12,
+          "p95": 5315.15,
+          "max": 5527.92
+        },
+        "total_tracked_cpu_pct": {
+          "count": 9,
+          "total": 5015.2,
+          "min": 13.0,
+          "mean": 557.24,
+          "median": 672.4,
+          "p95": 739.3,
+          "max": 770.9
+        },
+        "mem_free_pct": {
+          "count": 9,
+          "total": 428,
+          "min": 46,
+          "mean": 47.56,
+          "median": 47,
+          "p95": 49.0,
+          "max": 49
+        },
+        "disk_io_mb_s": {
+          "count": 2,
+          "total": 347.23,
+          "min": 119.93,
+          "mean": 173.62,
+          "median": 173.62,
+          "p95": 221.93,
+          "max": 227.3
+        },
+        "disk_io_tps": {
+          "count": 2,
+          "total": 15769.0,
+          "min": 5171.0,
+          "mean": 7884.5,
+          "median": 7884.5,
+          "p95": 10326.65,
+          "max": 10598.0
+        },
+        "swap_start_mib": 14154.06,
+        "swap_end_mib": 14154.06,
+        "swap_delta_mib": 0.0,
+        "vm_page_size": 16384,
+        "vm_delta": {
+          "Pageins": 35735,
+          "Pageouts": 0,
+          "Swapins": 0,
+          "Swapouts": 0,
+          "Compressions": 254522,
+          "Decompressions": 51966
+        },
+        "pageout_mib": 0.0,
+        "swapout_mib": 0.0
+      }
+    }
+  ]
+}

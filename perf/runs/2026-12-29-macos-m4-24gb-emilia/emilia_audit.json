@@ -1,0 +1,480 @@
+{
+  "chat_poller_initial_delay_ms": 3000,
+  "chat_poller_source": "apps/website/src/routes/relationship/+page.svelte:205",
+  "ai_reply_scenarios_count": 10,
+  "ai_reply_scenarios": [
+    "Shows a fallback reply when the AI provider returns empty responses",
+    "Replies to a chat question using a saved memory",
+    "Declines generic knowledge questions",
+    "Polls until a delayed AI reply arrives",
+    "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+    "Adds a new memory through chat",
+    "Updates a saved memory through chat",
+    "Removes a saved memory through chat",
+    "Connections discovery hint navigates and stays dismissed across reloads",
+    "Sending a photo includes the prepared WebP image in the OpenAI vision request"
+  ],
+  "state_page_checks_per_device": 95,
+  "branch_audit": {
+    "branch_count": 9,
+    "test_count": 56,
+    "branches": [
+      {
+        "name": "Memory created",
+        "from": "Signed out",
+        "file": "branches/memory.pinball",
+        "direct_tests": 9
+      },
+      {
+        "name": "Photo shared in chat",
+        "from": "Signed in with onboarding skipped",
+        "file": "branches/photos.pinball",
+        "direct_tests": 5
+      },
+      {
+        "name": "Family memories ready",
+        "from": "Signed out",
+        "file": "branches/relationship.pinball",
+        "direct_tests": 0
+      },
+      {
+        "name": "Connections extracted",
+        "from": "Family memories ready",
+        "file": "branches/relationship.pinball",
+        "direct_tests": 2
+      },
+      {
+        "name": "Events extracted",
+        "from": "Connections extracted",
+        "file": "branches/relationship.pinball",
+        "direct_tests": 3
+      },
+      {
+        "name": "Insights generated",
+        "from": "Family memories ready",
+        "file": "branches/relationship.pinball",
+        "direct_tests": 3
+      },
+      {
+        "name": "Improvement suggestions generated",
+        "from": "Family memories ready",
+        "file": "branches/relationship.pinball",
+        "direct_tests": 2
+      },
+      {
+        "name": "Signed out",
+        "from": null,
+        "file": "branches/session.pinball",
+        "direct_tests": 7
+      },
+      {
+        "name": "Signed in with onboarding skipped",
+        "from": "Signed out",
+        "file": "branches/session.pinball",
+        "direct_tests": 25
+      }
+    ],
+    "tests_per_parent": {
+      "Signed in with onboarding skipped": 25,
+      "Memory created": 9,
+      "Signed out": 7,
+      "Photo shared in chat": 5,
+      "Events extracted": 3,
+      "Insights generated": 3,
+      "Connections extracted": 2,
+      "Improvement suggestions generated": 2
+    },
+    "repeated_prefixes_top25": [
+      {
+        "parent": "Memory created",
+        "prefix_len": 2,
+        "scenario_count": 3,
+        "device_runs_est": 6,
+        "steps": [
+          "do I open the chat",
+          "state I am on Chat"
+        ]
+      },
+      {
+        "parent": "Improvement suggestions generated",
+        "prefix_len": 3,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "state I am on Complete the picture",
+          "expect I see at least one improvement suggestion",
+          "remember the first improvement suggestion as \"suggestion\""
+        ]
+      },
+      {
+        "parent": "Photo shared in chat",
+        "prefix_len": 3,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Photos",
+          "state I am on Photos",
+          "remember the shared photo src as \"photoSrc\""
+        ]
+      },
+      {
+        "parent": "Improvement suggestions generated",
+        "prefix_len": 2,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "state I am on Complete the picture",
+          "expect I see at least one improvement suggestion"
+        ]
+      },
+      {
+        "parent": "Photo shared in chat",
+        "prefix_len": 2,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Photos",
+          "state I am on Photos"
+        ]
+      },
+      {
+        "parent": "Signed in with onboarding skipped",
+        "prefix_len": 2,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Admin User 1",
+          "state I am on Admin User 1"
+        ]
+      },
+      {
+        "parent": "Signed in with onboarding skipped",
+        "prefix_len": 2,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Profile",
+          "state I am on Profile"
+        ]
+      },
+      {
+        "parent": "Signed out",
+        "prefix_len": 2,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I sign in with the development account",
+          "state I am on Onboarding"
+        ]
+      },
+      {
+        "parent": "Memory created",
+        "prefix_len": 1,
+        "scenario_count": 3,
+        "device_runs_est": 6,
+        "steps": [
+          "do I open the chat"
+        ]
+      },
+      {
+        "parent": "Improvement suggestions generated",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "state I am on Complete the picture"
+        ]
+      },
+      {
+        "parent": "Insights generated",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "state I am on Insights"
+        ]
+      },
+      {
+        "parent": "Memory created",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "state I am on Memories"
+        ]
+      },
+      {
+        "parent": "Photo shared in chat",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Photos"
+        ]
+      },
+      {
+        "parent": "Signed in with onboarding skipped",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Admin User 1"
+        ]
+      },
+      {
+        "parent": "Signed in with onboarding skipped",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "state I am on Chat"
+        ]
+      },
+      {
+        "parent": "Signed in with onboarding skipped",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I open Profile"
+        ]
+      },
+      {
+        "parent": "Signed out",
+        "prefix_len": 1,
+        "scenario_count": 2,
+        "device_runs_est": 4,
+        "steps": [
+          "do I sign in with the development account"
+        ]
+      }
+    ]
+  },
+  "trace_audit": {
+    "warm_w3": {
+      "wall_clock_s": 69.365,
+      "test_total_ms": 196967.98,
+      "browser_text": {
+        "count": 54,
+        "total_ms": 49361.09,
+        "min_ms": 1.19,
+        "mean_ms": 914.09,
+        "median_ms": 3.6,
+        "p95_ms": 3145.41,
+        "max_ms": 3383.53
+      },
+      "browser_visible": {
+        "count": 1215,
+        "total_ms": 35892.09,
+        "min_ms": 1.04,
+        "mean_ms": 29.54,
+        "median_ms": 2.81,
+        "p95_ms": 65.55,
+        "max_ms": 3122.65
+      },
+      "browser_goto": {
+        "count": 129,
+        "total_ms": 21639.76,
+        "min_ms": 40.27,
+        "mean_ms": 167.75,
+        "median_ms": 106.69,
+        "p95_ms": 508.28,
+        "max_ms": 1169.62
+      },
+      "browser_click": {
+        "count": 150,
+        "total_ms": 13708.29,
+        "min_ms": 16.31,
+        "mean_ms": 91.39,
+        "median_ms": 66.92,
+        "p95_ms": 196.13,
+        "max_ms": 537.86
+      },
+      "http_read": {
+        "count": 209,
+        "total_ms": 9872.29,
+        "min_ms": 10.81,
+        "mean_ms": 47.24,
+        "median_ms": 25.94,
+        "p95_ms": 136.71,
+        "max_ms": 450.01
+      },
+      "browser_title": {
+        "count": 182,
+        "total_ms": 5273.49,
+        "min_ms": 1.51,
+        "mean_ms": 28.98,
+        "median_ms": 21.02,
+        "p95_ms": 66.23,
+        "max_ms": 164.24
+      },
+      "mock_count": {
+        "count": 27,
+        "total_ms": 5878.3,
+        "min_ms": 1.68,
+        "mean_ms": 217.71,
+        "median_ms": 157.47,
+        "p95_ms": 566.3,
+        "max_ms": 569.42
+      },
+      "chat_poll_in_top15": 15,
+      "slowest_test": {
+        "test": "Replies to a chat question using a saved memory",
+        "project": "chromium-light-desktop-chrome",
+        "worker": 1,
+        "dur_ms": 6393.93,
+        "start_s": 4.25
+      }
+    },
+    "warm_w8": {
+      "wall_clock_s": 44.864,
+      "test_total_ms": 322499.24,
+      "browser_text": {
+        "count": 54,
+        "total_ms": 50044.75,
+        "min_ms": 1.52,
+        "mean_ms": 926.75,
+        "median_ms": 7.68,
+        "p95_ms": 3198.03,
+        "max_ms": 4359.25
+      },
+      "browser_visible": {
+        "count": 1215,
+        "total_ms": 52969.34,
+        "min_ms": 1.28,
+        "mean_ms": 43.6,
+        "median_ms": 7.15,
+        "p95_ms": 100.45,
+        "max_ms": 3144.53
+      },
+      "browser_goto": {
+        "count": 129,
+        "total_ms": 48641.86,
+        "min_ms": 52.35,
+        "mean_ms": 377.07,
+        "median_ms": 218.43,
+        "p95_ms": 1065.81,
+        "max_ms": 2402.78
+      },
+      "browser_click": {
+        "count": 150,
+        "total_ms": 23244.04,
+        "min_ms": 36.04,
+        "mean_ms": 154.96,
+        "median_ms": 99.71,
+        "p95_ms": 423.7,
+        "max_ms": 1183.02
+      },
+      "http_read": {
+        "count": 209,
+        "total_ms": 19458.01,
+        "min_ms": 12.02,
+        "mean_ms": 93.1,
+        "median_ms": 61.27,
+        "p95_ms": 273.84,
+        "max_ms": 721.02
+      },
+      "browser_title": {
+        "count": 182,
+        "total_ms": 12831.77,
+        "min_ms": 2.83,
+        "mean_ms": 70.5,
+        "median_ms": 46.83,
+        "p95_ms": 184.23,
+        "max_ms": 745.53
+      },
+      "mock_count": {
+        "count": 27,
+        "total_ms": 9717.58,
+        "min_ms": 2.48,
+        "mean_ms": 359.91,
+        "median_ms": 321.86,
+        "p95_ms": 842.87,
+        "max_ms": 851.63
+      },
+      "chat_poll_in_top15": 15,
+      "slowest_test": {
+        "test": "Add a memory during onboarding",
+        "project": "chromium-light-iphone-15",
+        "worker": 13,
+        "dur_ms": 8863.53,
+        "start_s": 31.65
+      }
+    },
+    "baseline_w3": {
+      "wall_clock_s": 89.509,
+      "test_total_ms": 258084.01,
+      "browser_text": {
+        "count": 54,
+        "total_ms": 58383.9,
+        "min_ms": 1.26,
+        "mean_ms": 1081.18,
+        "median_ms": 2.17,
+        "p95_ms": 3890.99,
+        "max_ms": 3898.08
+      },
+      "browser_visible": {
+        "count": 1215,
+        "total_ms": 32501.98,
+        "min_ms": 1.06,
+        "mean_ms": 26.75,
+        "median_ms": 2.18,
+        "p95_ms": 59.09,
+        "max_ms": 3915.16
+      },
+      "browser_goto": {
+        "count": 129,
+        "total_ms": 12826.3,
+        "min_ms": 26.75,
+        "mean_ms": 99.43,
+        "median_ms": 79.2,
+        "p95_ms": 249.37,
+        "max_ms": 456.66
+      },
+      "browser_click": {
+        "count": 150,
+        "total_ms": 10688.6,
+        "min_ms": 18.6,
+        "mean_ms": 71.26,
+        "median_ms": 57.95,
+        "p95_ms": 141.82,
+        "max_ms": 418.02
+      },
+      "http_read": {
+        "count": 209,
+        "total_ms": 7029.06,
+        "min_ms": 7.55,
+        "mean_ms": 33.63,
+        "median_ms": 19.29,
+        "p95_ms": 134.29,
+        "max_ms": 277.77
+      },
+      "browser_title": {
+        "count": 182,
+        "total_ms": 5027.27,
+        "min_ms": 1.35,
+        "mean_ms": 27.62,
+        "median_ms": 13.5,
+        "p95_ms": 106.08,
+        "max_ms": 360.62
+      },
+      "mock_count": {
+        "count": 27,
+        "total_ms": 3812.12,
+        "min_ms": 1.09,
+        "mean_ms": 141.19,
+        "median_ms": 104.78,
+        "p95_ms": 363.77,
+        "max_ms": 367.3
+      },
+      "chat_poll_in_top15": 15,
+      "slowest_test": {
+        "test": "Connections discovery hint navigates and stays dismissed across reloads",
+        "project": "chromium-light-iphone-15",
+        "worker": 3,
+        "dur_ms": 7314.93,
+        "start_s": 63.27
+      }
+    }
+  }
+}

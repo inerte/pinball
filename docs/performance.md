@@ -1,5 +1,7 @@
 # Pinball benchmark
 
+> **Cross-machine performance archive:** For real-world end-to-end benchmarks across machines (macOS HVF, Linux KVM CI, AWS, etc.), machine profiles, experiments (wins and dead ends), the living roadmap, and runnable harness scripts, see [perf/README.md](../perf/README.md).
+
 Host macOS-27.2.1-arm64-arm-64bit, arm64, 10 logical CPUs.
 v26.15.0.
 12.29.0.
