@@ -317,6 +317,7 @@ pub fn qemu_config(
     run: &Path,
     args: &[String],
     mock_mode: &str,
+    redact_file: Option<&str>,
 ) -> Result<Value> {
     validate_environment_config(config)?;
     validate_mocks_in_ir(config, ir)?;
@@ -429,8 +430,14 @@ pub fn qemu_config(
                 .any(|arg| arg == "--no-cache")
         ),
     );
+    if let Some(path) = redact_file {
+        settings_object.insert("redact_file".into(), json!(path));
+    }
     let result = qemu_tool(root, &["fingerprint"], &settings)?;
     let mut final_settings = result;
+    if let Some(obj) = final_settings.as_object_mut() {
+        obj.remove("redact_file");
+    }
     if let Some(mut mocks) = parse_mocks_config(root, config)? {
         let mocks_obj = mocks.as_object_mut().unwrap();
         mocks_obj.insert("mode".into(), json!(mock_mode));
@@ -557,6 +564,9 @@ pub fn manage_cache(operation: &str, name: &str, settings: &Value) -> Result<Val
 fn run_qemu_command(mut command: Command, settings: &Value) -> Result<Value> {
     use std::io::Write;
     use std::process::Stdio;
+    if let Some(redact_file) = settings.get("redact_file").and_then(Value::as_str) {
+        command.env("PINBALL_REDACT_FILE", redact_file);
+    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
