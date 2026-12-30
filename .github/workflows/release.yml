@@ -1,0 +1,332 @@
+name: Pinball Release
+
+on:
+  workflow_run:
+    workflows: ["Pinball CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Explicit SemVer version without leading v (e.g. 0.2.0). Leave empty to auto-pick next patch."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pinball-release
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Resolve release version
+        id: release
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          python3 - <<'PY'
+          import os, re, subprocess, sys, tomllib
+          from pathlib import Path
+
+          SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+          def parse_semver(value: str) -> tuple[int, int, int]:
+              match = SEMVER_RE.fullmatch(value)
+              if not match:
+                  raise ValueError(f"invalid SemVer version: {value!r}")
+              return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+          def git(*args: str) -> str:
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          def tag_exists(tag: str) -> bool:
+              return subprocess.run(
+                  ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode == 0
+
+          target_sha = os.environ["TARGET_SHA"].strip()
+          input_version = os.environ.get("INPUT_VERSION", "").strip()
+
+          with Path("Cargo.toml").open("rb") as f:
+              base_version = tomllib.load(f)["package"]["version"]
+          base_major, base_minor, base_patch = parse_semver(base_version)
+
+          if input_version:
+              version = input_version.removeprefix("v")
+              parse_semver(version)
+              tag = f"v{version}"
+              if tag_exists(tag):
+                  existing_commit = git("rev-parse", f"refs/tags/{tag}^{{commit}}")
+                  if existing_commit != target_sha:
+                      print(
+                          f"tag {tag} already points to {existing_commit}, not {target_sha}",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+          else:
+              pointing = git("tag", "--points-at", target_sha, "v*").splitlines()
+              matching_pointing = []
+              for candidate in pointing:
+                  stripped = candidate.removeprefix("v")
+                  if SEMVER_RE.fullmatch(stripped):
+                      matching_pointing.append((parse_semver(stripped), stripped))
+              if matching_pointing:
+                  matching_pointing.sort()
+                  version = matching_pointing[-1][1]
+              else:
+                  prefix = f"v{base_major}.{base_minor}."
+                  existing_patches = []
+                  for candidate in git("tag", "--list", f"{prefix}*").splitlines():
+                      stripped = candidate.removeprefix("v")
+                      if SEMVER_RE.fullmatch(stripped):
+                          maj, min_, patch = parse_semver(stripped)
+                          if (maj, min_) == (base_major, base_minor):
+                              existing_patches.append(patch)
+                  if not existing_patches:
+                      version = f"{base_major}.{base_minor}.{base_patch}"
+                  else:
+                      next_patch = max(max(existing_patches) + 1, base_patch)
+                      version = f"{base_major}.{base_minor}.{next_patch}"
+              tag = f"v{version}"
+
+          print(f"Resolved commit={target_sha} version={version} tag={tag}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"commit={target_sha}\n")
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+          PY
+
+  build-binaries:
+    needs: prepare-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - platform: darwin-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.commit }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          PINBALL_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package and smoke-test binary archive
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="pinball-${VERSION}-${PLATFORM}"
+          stage_dir="dist/${base}"
+          mkdir -p "$stage_dir"
+          cp "target/${TARGET}/release/pinball" "${stage_dir}/pinball"
+          cp LICENSE "${stage_dir}/LICENSE"
+          tar -C dist -czf "dist/${base}.tar.gz" "${base}"
+
+          extract_dir="$(mktemp -d)"
+          trap 'rm -rf "$extract_dir"' EXIT
+          tar -C "$extract_dir" -xzf "dist/${base}.tar.gz"
+          bin="${extract_dir}/${base}/pinball"
+          actual="$("$bin" --version)"
+          expected="pinball ${VERSION}"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "expected '$expected', got '$actual'" >&2
+            exit 1
+          fi
+          ACTUAL_JSON="$("$bin" --version --json)" VERSION="$VERSION" python3 - <<'PY'
+          import json, os
+          data = json.loads(os.environ["ACTUAL_JSON"])
+          assert data == {"version": os.environ["VERSION"]}, data
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/pinball-*.tar.gz
+          compression-level: 0
+
+  build-runtime:
+    needs: prepare-release
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.commit }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Stamp version, pack runtime, and smoke-test tarball
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          pkg_path = Path("runtime/package.json")
+          pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+          pkg["version"] = os.environ["VERSION"]
+          pkg_path.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
+          PY
+          mkdir -p dist
+          pnpm --dir runtime pack --pack-destination "$PWD/dist"
+          tgz="dist/pinball-runtime-${VERSION}.tgz"
+          test -f "$tgz"
+
+          extract_dir="$(mktemp -d)"
+          trap 'rm -rf "$extract_dir"' EXIT
+          tar -C "$extract_dir" -xzf "$tgz"
+          EXTRACT_DIR="$extract_dir" VERSION="$VERSION" python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          pkg_root = Path(os.environ["EXTRACT_DIR"]) / "package"
+          pkg = json.loads((pkg_root / "package.json").read_text(encoding="utf-8"))
+          assert pkg["version"] == os.environ["VERSION"], pkg
+          assert pkg["exports"] == "./index.js", pkg
+          for rel in ["index.js", "qemu.py", "mock_server.py", "guest-adapter.py", "managed_guest.py"]:
+              assert (pkg_root / rel).is_file(), f"missing {rel}"
+          assert (pkg_root / "managed").is_dir(), "missing managed/"
+          PY
+          node --check "$extract_dir/package/index.js"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-runtime
+          path: dist/pinball-runtime-*.tgz
+          compression-level: 0
+
+  publish-release:
+    needs: [prepare-release, build-binaries, build-runtime]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate and verify SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum pinball-* | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          COMMIT: ${{ needs.prepare-release.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_assets="$(cd dist && find . -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            release_json="$(gh release view "$TAG" --repo "$REPOSITORY" --json assets,isDraft,targetCommitish)"
+            target="$(jq -r '.targetCommitish' <<<"$release_json")"
+            draft="$(jq -r '.isDraft' <<<"$release_json")"
+            if [[ "$target" != "$COMMIT" ]]; then
+              echo "release $TAG targets $target instead of $COMMIT" >&2
+              exit 1
+            fi
+            if [[ "$draft" == "true" ]]; then
+              gh release delete "$TAG" --cleanup-tag --yes --repo "$REPOSITORY"
+            else
+              actual_assets="$(jq -r '.assets[].name' <<<"$release_json" | sort)"
+              if [[ "$actual_assets" != "$expected_assets" ]]; then
+                echo "published release asset set differs from validated candidate" >&2
+                exit 1
+              fi
+              existing_dir="$(mktemp -d)"
+              trap 'rm -rf "$existing_dir"' EXIT
+              gh release download "$TAG" --repo "$REPOSITORY" --dir "$existing_dir" --pattern SHA256SUMS
+              cmp dist/SHA256SUMS "$existing_dir/SHA256SUMS"
+              echo "published release $TAG already matches validated candidate"
+              exit 0
+            fi
+          fi
+
+          gh release create "$TAG" \
+            dist/SHA256SUMS \
+            dist/pinball-* \
+            --generate-notes \
+            --latest=false \
+            --repo "$REPOSITORY" \
+            --target "$COMMIT" \
+            --title "$TAG"
+
+          current_latest="$(gh release view --repo "$REPOSITORY" --json tagName --jq '.tagName' 2>/dev/null || true)"
+          SHOULD_PROMOTE="$(CURRENT_LATEST="$current_latest" TAG="$TAG" python3 - <<'PY'
+          import os, re
+
+          SEMVER_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+          def semver(tag: str) -> tuple[int, int, int]:
+              match = SEMVER_RE.fullmatch(tag)
+              if not match:
+                  raise ValueError(f"invalid SemVer tag: {tag!r}")
+              return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+          tag = os.environ["TAG"]
+          current = os.environ.get("CURRENT_LATEST", "").strip()
+          if not current or not SEMVER_RE.fullmatch(current) or semver(tag) >= semver(current):
+              print("true")
+          else:
+              print("false")
+          PY
+          )"
+          if [[ "$SHOULD_PROMOTE" == "true" ]]; then
+            gh release edit "$TAG" --latest --repo "$REPOSITORY"
+          fi
