@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "run_id": "2026-12-30-macos-m4-24gb-emilia-managed-guest-eval",
+  "date": "2026-12-30",
+  "machine_id": "macos-m4-24gb",
+  "machine": {
+    "label": "Mac mini M4 (10c, 24 GiB)",
+    "os": "macOS 27.2.1 (26B131)",
+    "arch": "arm64",
+    "cpu": "Apple M4 (4P+6E)",
+    "cores": 10,
+    "ram_gib": 24,
+    "hypervisor": "QEMU 11.2.0 HVF",
+    "storage": "APFS"
+  },
+  "pinball": {
+    "base_sha": "7bed027",
+    "branch": "main (post-PR #30) vs PR #25/#26 rebuilt guests",
+    "snapshot_format": "mmap-v2"
+  },
+  "workload": {
+    "name": "emilia",
+    "ref": "2659dc68",
+    "scenarios": 56,
+    "executions": 95,
+    "branches": 9,
+    "snapshots": 18
+  },
+  "entries": [
+    {
+      "label": "PR #26 eval Pair 1: A main 7bed027 (w=8, n=5)",
+      "workers": 8,
+      "cold_s": 103.12,
+      "warm_med_s": 35.29,
+      "warm_min_s": 34.08,
+      "warm_max_s": 37.64,
+      "tests_per_sec": 2.69,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": 325.7,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "PR #26 eval Pair 1: B TCP_NODELAY+SO_REUSEADDR (closed, w=8, n=5)",
+      "workers": 8,
+      "cold_s": 104.14,
+      "warm_med_s": 36.4,
+      "warm_min_s": 34.38,
+      "warm_max_s": 39.82,
+      "tests_per_sec": 2.61,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": 569.1,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "PR #25 eval Pair 2: A main 7bed027 (w=8, n=5)",
+      "workers": 8,
+      "cold_s": null,
+      "warm_med_s": 33.8,
+      "warm_min_s": 33.54,
+      "warm_max_s": 34.96,
+      "tests_per_sec": 2.81,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": 365.8,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "PR #25 eval Pair 2: C /dev/shm only (closed, w=8, n=5)",
+      "workers": 8,
+      "cold_s": 109.12,
+      "warm_med_s": 33.35,
+      "warm_min_s": 32.67,
+      "warm_max_s": 33.92,
+      "tests_per_sec": 2.85,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": 378.6,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "PR #25 eval Pair 3 clean: A main 7bed027 (w=8, n=5)",
+      "workers": 8,
+      "cold_s": null,
+      "warm_med_s": 36.35,
+      "warm_min_s": 34.36,
+      "warm_max_s": 44.6,
+      "tests_per_sec": 2.61,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": 752.9,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "PR #25 eval Pair 3 clean: D safe flags only (closed, w=8, n=5)",
+      "workers": 8,
+      "cold_s": 109.49,
+      "warm_med_s": 37.08,
+      "warm_min_s": 35.25,
+      "warm_max_s": 45.98,
+      "tests_per_sec": 2.56,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": 541.0,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    }
+  ]
+}
