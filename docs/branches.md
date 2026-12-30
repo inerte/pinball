@@ -154,12 +154,15 @@ guest runs. Use a trusted single-user test host. An optional
 `quiesce_path` receives a POST before capture. Use it to finish background
 work and flush application state. On cold boots, browserless restores, and
 cached browser restores without `restore_path`, Pinball checks `ready_path`
-(sequentially after CDP reconnect for browser runs) so a restored Chromium page
-cannot pass against a dead backend. An optional `restore_path` is checked with
-the restored browser session after capture/restore to reject expired or
-otherwise unsuitable application state, and replaces `ready_path` on cached
-browser restores (point it at a lightweight non-SSR endpoint when `ready_path`
-is expensive SSR).
+concurrently with guest adapter `/health` and the browser reconnection chain
+(`cdp.version_check` → `cdp.connect` → `cdp.emulate_device`) once the VM boots
+or restores, so a restored Chromium page cannot pass against a dead backend. An
+optional `restore_path` is checked with the restored browser session after
+`cdp.connect` (so restored browser cookies are sent) concurrently with
+`cdp.emulate_device` to reject expired or otherwise unsuitable application
+state, and replaces `ready_path` on cached browser restores. Each component
+polls independently until the deadline; fatal browser mismatches abort sibling
+checks immediately and close all sockets before returning.
 
 The runtime reconnects to the existing tab through CDP without navigating
 or creating a browser context (or skips CDP for browserless scenarios). HTTP

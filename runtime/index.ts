@@ -719,6 +719,50 @@ function acquireWorker(configKey: string, config: Data): { worker: CachedWorker;
   return { worker: handle, reused: false };
 }
 
+class FatalStartupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FatalStartupError';
+  }
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.then(value => onLateResolve?.(value), () => {});
+    return Promise.reject(new Error('Startup aborted'));
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      promise.then(value => onLateResolve?.(value), () => {});
+      reject(new Error('Startup aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  });
+}
+
 export function shouldCheckReady(key: string | null, useBrowser: boolean, restorePath?: string): boolean {
   return key === null || !useBrowser || !restorePath;
 }
@@ -743,9 +787,16 @@ export async function physicalBranches(
   let workerBroken = false;
   let hostBrowser: Browser | undefined;
   let cdpSession: CDPSession | undefined;
-  const closeBrowser = async (detachSession = false) => {
+  let closingBrowser: Promise<void> | undefined;
+  const closeBrowser = async (detachSession = false, ignoreCloseError = false, timeoutMs = 2000) => {
+    if (closingBrowser) {
+      await closingBrowser.catch(err => {
+        if (!ignoreCloseError) throw err;
+      });
+      if (!hostBrowser && !cdpSession) return;
+    }
     if (!hostBrowser && !cdpSession) return;
-    await traced('node', 'browser.close', { ...baseArgs, detachSession }, async () => {
+    const run = traced('node', 'browser.close', { ...baseArgs, detachSession }, async () => {
       const session = cdpSession;
       const browser = hostBrowser;
       cdpSession = undefined;
@@ -753,8 +804,32 @@ export async function physicalBranches(
       if (detachSession) {
         await session?.detach().catch(() => {});
       }
-      await browser?.close();
+      if (ignoreCloseError) {
+        const closePromise = browser?.close().catch(() => {});
+        if (closePromise) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              closePromise,
+              new Promise<void>(resolve => {
+                timer = setTimeout(resolve, timeoutMs);
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+      } else {
+        await browser?.close();
+      }
     });
+    closingBrowser = run;
+    try {
+      await run;
+    } finally {
+      if (closingBrowser === run) closingBrowser = undefined;
+    }
   };
   const request = async (command: string, data: Data = {}) => {
     try {
@@ -800,139 +875,325 @@ export async function physicalBranches(
         throw await startupError(key ? 'QEMU snapshot restore failed' : 'QEMU boot failed', error);
       }
       const deadline = Date.now() + config.timeout_seconds * 1000;
-      let error: unknown;
+      const attemptAbort = new AbortController();
+      const stageErrors = new Map<string, unknown>();
+      const scheduledStages = new Set<string>();
+      const completedStages = new Set<string>();
+      let deadlineExpired = false;
+      let fatalFailure: { stage: string; cause: unknown } | undefined;
       let retries = 0;
-      let stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
-      while (Date.now() < deadline) {
-        try {
-          let page: Page | undefined;
-          const connectBrowser = async (): Promise<Page | undefined> => {
-            if (!useBrowser) return undefined;
+      const deadlineTimer = setTimeout(() => {
+        deadlineExpired = true;
+        attemptAbort.abort();
+      }, Math.max(1, deadline - Date.now()));
+      deadlineTimer.unref?.();
+
+      const recordFatal = (stage: string, cause: unknown) => {
+        if (!fatalFailure) fatalFailure = { stage, cause };
+        stageErrors.set(stage, cause);
+        attemptAbort.abort();
+      };
+
+      const fetchWithBudget = (url: string, budgetMs: number, signal: AbortSignal, init: RequestInit = {}) => {
+        const timeoutSignal = AbortSignal.timeout(Math.max(1, budgetMs));
+        return fetch(url, { ...init, signal: AbortSignal.any([signal, timeoutSignal]) });
+      };
+
+      const pollComponent = async <T>(
+        stage: string,
+        fn: (remainingMs: number, signal: AbortSignal) => Promise<T>,
+        localAbort?: AbortController,
+      ): Promise<T> => {
+        scheduledStages.add(stage);
+        const signal = localAbort ? AbortSignal.any([attemptAbort.signal, localAbort.signal]) : attemptAbort.signal;
+        while (true) {
+          if (signal.aborted) {
+            throw stageErrors.get(stage) ?? new Error('Startup aborted');
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            deadlineExpired = true;
+            attemptAbort.abort();
+            throw stageErrors.get(stage) ?? new Error(stage + ' timed out');
+          }
+          try {
+            const result = await fn(remaining, signal);
+            completedStages.add(stage);
+            stageErrors.delete(stage);
+            return result;
+          } catch (cause) {
+            if (cause instanceof FatalStartupError) {
+              recordFatal(stage, cause);
+              throw cause;
+            }
+            if (signal.aborted) {
+              throw cause;
+            }
+            completedStages.delete(stage);
+            stageErrors.set(stage, cause);
+            const after = deadline - Date.now();
+            if (after <= 0) {
+              deadlineExpired = true;
+              attemptAbort.abort();
+              throw cause;
+            }
+            retries += 1;
+            const sleepMs = Math.min(10, after);
+            await traced('node', 'reconnect.retry_sleep', { ...baseArgs, retry: retries, stage }, () =>
+              abortableSleep(sleepMs, signal));
+            if (signal.aborted) {
+              throw cause;
+            }
+          }
+        }
+      };
+
+      let page: Page | undefined;
+      const tasks: Promise<void>[] = [];
+      let results: PromiseSettledResult<void>[];
+      try {
+
+      if (useBrowser) {
+        const browserStage = 'Chromium/CDP unavailable';
+        tasks.push(
+          pollComponent(browserStage, async (rem, signal) => {
+            completedStages.delete(browserStage);
+            await closeBrowser(false, true);
             const info = await traced('node', 'cdp.version_check', { ...baseArgs }, async () => {
-              const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
+              const response = await fetchWithBudget(endpoint.cdp + '/json/version', Math.min(key ? 2000 : 1000, rem), signal);
               if (!response.ok) {
-                await response.body?.cancel();
+                await response.body?.cancel().catch(() => {});
                 throw new Error('CDP endpoint returned HTTP ' + response.status);
               }
               return response.json();
             });
             if (!info.Browser?.includes(config.browser_version)) {
-              throw new Error('Chromium build does not match the configured browser version');
+              throw new FatalStartupError('Chromium build does not match the configured browser version');
             }
-            const wsEndpoint = resolveCdpWsEndpoint(endpoint.cdp, info.webSocketDebuggerUrl);
+            let wsEndpoint: string;
+            try {
+              wsEndpoint = resolveCdpWsEndpoint(endpoint.cdp, info.webSocketDebuggerUrl);
+            } catch (err) {
+              throw new FatalStartupError(errorDetail(err));
+            }
+            if (signal.aborted) throw new Error('Startup aborted');
             const p = await traced('node', 'cdp.connect', { ...baseArgs, wsReused: true }, async () => {
-              hostBrowser = await chromium.connectOverCDP(wsEndpoint, { noDefaults: true, timeout: 5000 });
-              const contexts = hostBrowser.contexts();
+              const connectRem = Math.max(1, Math.min(5000, deadline - Date.now()));
+              const browser = await raceAbort(
+                chromium.connectOverCDP(wsEndpoint, { noDefaults: true, timeout: connectRem }),
+                signal,
+                lateBrowser => { void lateBrowser.close().catch(() => {}); },
+              );
+              hostBrowser = browser;
+              const contexts = browser.contexts();
               const pages = contexts[0]?.pages() ?? [];
               if (contexts.length !== 1 || pages.length !== 1) {
-                throw new Error('The QEMU provider requires one Chromium context with one page');
+                throw new FatalStartupError('The QEMU provider requires one Chromium context with one page');
               }
               return pages[0];
             });
-            const use = project.use as Data;
-            await traced('node', 'cdp.emulate_device', { ...baseArgs }, async () => {
-              const mediaPromise = p.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
-              if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
-                // Prevent an unhandledRejection if newCDPSession rejects before Promise.all awaits mediaPromise.
-                mediaPromise.catch(() => {});
-                const session = await p.context().newCDPSession(p);
-                cdpSession = session;
-                const calls: Promise<unknown>[] = [mediaPromise];
-                if (use.viewport) {
-                  calls.push(session.send('Emulation.setDeviceMetricsOverride', {
-                    width: use.viewport.width,
-                    height: use.viewport.height,
-                    deviceScaleFactor: use.deviceScaleFactor ?? 1,
-                    mobile: Boolean(use.isMobile),
-                    screenWidth: use.screen?.width ?? use.viewport.width,
-                    screenHeight: use.screen?.height ?? use.viewport.height,
-                  }));
+            if (signal.aborted) {
+              await closeBrowser(false, true);
+              throw new Error('Startup aborted');
+            }
+            stageErrors.delete(browserStage);
+            const subAbort = new AbortController();
+            const onAttemptAbort = () => {
+              subAbort.abort();
+              void closeBrowser(false, true);
+            };
+            signal.addEventListener('abort', onAttemptAbort, { once: true });
+            const onSubAbort = () => {
+              void closeBrowser(false, true);
+            };
+            subAbort.signal.addEventListener('abort', onSubAbort, { once: true });
+            try {
+              const use = project.use as Data;
+              const emulateTask = (async () => {
+                try {
+                  await traced('node', 'cdp.emulate_device', { ...baseArgs }, async () => {
+                    const mediaPromise = p.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
+                    mediaPromise.catch(() => {});
+                    if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
+                      if (subAbort.signal.aborted) throw new Error('Startup aborted');
+                      const session = await raceAbort(p.context().newCDPSession(p), subAbort.signal);
+                      cdpSession = session;
+                      const calls: Promise<unknown>[] = [mediaPromise];
+                      if (use.viewport) {
+                        calls.push(session.send('Emulation.setDeviceMetricsOverride', {
+                          width: use.viewport.width,
+                          height: use.viewport.height,
+                          deviceScaleFactor: use.deviceScaleFactor ?? 1,
+                          mobile: Boolean(use.isMobile),
+                          screenWidth: use.screen?.width ?? use.viewport.width,
+                          screenHeight: use.screen?.height ?? use.viewport.height,
+                        }));
+                      }
+                      if (use.hasTouch) {
+                        calls.push(session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }));
+                      }
+                      if (use.userAgent) {
+                        calls.push(session.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent }));
+                      }
+                      for (const call of calls) call.catch(() => {});
+                      await raceAbort(Promise.all(calls), subAbort.signal);
+                    } else {
+                      await raceAbort(mediaPromise, subAbort.signal);
+                    }
+                  });
+                  if (!subAbort.signal.aborted && !signal.aborted) {
+                    completedStages.add(browserStage);
+                    stageErrors.delete(browserStage);
+                  }
+                } catch (err) {
+                  if (!subAbort.signal.aborted && !signal.aborted) {
+                    stageErrors.set(browserStage, err);
+                  }
+                  subAbort.abort();
+                  throw err;
                 }
-                if (use.hasTouch) {
-                  calls.push(session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }));
-                }
-                if (use.userAgent) {
-                  calls.push(session.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent }));
-                }
-                await Promise.all(calls);
-              } else {
-                await mediaPromise;
+              })();
+              const postConnectTasks: Promise<void>[] = [emulateTask];
+              if (key && config.restore_path) {
+                const restoreStage = 'Guest restore validation failed';
+                postConnectTasks.push(
+                  pollComponent(restoreStage, async (restoreRem, restoreSignal) => {
+                    await traced('node', 'guest.restore_check', { ...baseArgs, path: config.restore_path }, async () => {
+                      const validation = await raceAbort(
+                        p.request.get(endpoint.http + config.restore_path, {
+                          timeout: Math.max(1, Math.min(5000, restoreRem)),
+                          maxRedirects: 0,
+                        }),
+                        restoreSignal,
+                        lateResponse => { void lateResponse.dispose().catch(() => {}); },
+                      );
+                      try {
+                        if (!validation.ok()) throw new Error('Guest rejected restored application state');
+                      } finally {
+                        await validation.dispose().catch(() => {});
+                      }
+                    });
+                  }, subAbort).catch(err => {
+                    subAbort.abort();
+                    throw err;
+                  }),
+                );
               }
-            });
-            return p;
-          };
-          const checkReady = async () => {
-            if (!config.ready_path) return;
+              const subResults = await Promise.allSettled(postConnectTasks);
+              const subRejected = subResults.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+              if (subRejected) {
+                await closeBrowser(false, true);
+                throw subRejected.reason;
+              }
+              page = p;
+            } finally {
+              signal.removeEventListener('abort', onAttemptAbort);
+              subAbort.signal.removeEventListener('abort', onSubAbort);
+            }
+          }),
+        );
+      }
+
+      if (shouldCheckReady(key, useBrowser, config.restore_path) && config.ready_path) {
+        tasks.push(
+          pollComponent('Guest application readiness failed', async (rem, signal) => {
             await traced('node', 'guest.ready_check', { ...baseArgs, path: config.ready_path }, async () => {
-              const ready = await fetch(endpoint.http + config.ready_path, { signal: AbortSignal.timeout(1000) });
+              const ready = await fetchWithBudget(endpoint.http + config.ready_path, Math.min(key ? 5000 : 1000, rem), signal);
               try {
                 if (!ready.ok) throw new Error('Readiness endpoint returned HTTP ' + ready.status);
               } finally {
                 await ready.body?.cancel().catch(() => {});
               }
             });
-          };
-          const checkAdapter = async () => {
-            if (!endpoint.adapter) return;
+          }),
+        );
+      }
+
+      if (endpoint.adapter) {
+        tasks.push(
+          pollComponent('Guest adapter readiness failed', async (rem, signal) => {
             await traced('node', 'guest.adapter_check', { ...baseArgs }, async () => {
-              const ready = await fetch(endpoint.adapter + '/health', { signal: AbortSignal.timeout(1000) });
+              const ready = await fetchWithBudget(endpoint.adapter + '/health', Math.min(key ? 5000 : 1000, rem), signal);
               try {
                 if (!ready.ok) throw new Error('Guest adapter readiness failed');
               } finally {
                 await ready.body?.cancel().catch(() => {});
               }
             });
-          };
-          stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
-          page = await connectBrowser();
-          if (shouldCheckReady(key, useBrowser, config.restore_path)) {
-            stage = 'Guest application readiness failed';
-            await checkReady();
-          }
-          if (endpoint.adapter) {
-            stage = 'Guest adapter readiness failed';
-            await checkAdapter();
-          }
-          if (key && config.restore_path) {
-            stage = 'Guest restore validation failed';
+          }),
+        );
+      }
+
+      if (!useBrowser && key && config.restore_path) {
+        tasks.push(
+          pollComponent('Guest restore validation failed', async (rem, signal) => {
             await traced('node', 'guest.restore_check', { ...baseArgs, path: config.restore_path }, async () => {
-              if (page) {
-                const validation = await page.request.get(endpoint.http + config.restore_path, { timeout: 1000, maxRedirects: 0 });
-                try {
-                  if (!validation.ok()) throw new Error('Guest rejected restored application state');
-                } finally { await validation.dispose(); }
-              } else {
-                const validation = await fetch(endpoint.http + config.restore_path, { redirect: 'manual', signal: AbortSignal.timeout(1000) });
-                try {
-                  if (!validation.ok) throw new Error('Guest rejected restored application state');
-                } finally {
-                  await validation.body?.cancel().catch(() => {});
-                }
+              const validation = await fetchWithBudget(endpoint.http + config.restore_path, Math.min(key ? 5000 : 1000, rem), signal, { redirect: 'manual' });
+              try {
+                if (!validation.ok) throw new Error('Guest rejected restored application state');
+              } finally {
+                await validation.body?.cancel().catch(() => {});
               }
             });
+          }),
+        );
+      }
+
+      const wrappedTasks = tasks.map(task => task.catch(err => {
+        attemptAbort.abort();
+        throw err;
+      }));
+      results = await Promise.allSettled(wrappedTasks);
+      } finally {
+        clearTimeout(deadlineTimer);
+      }
+      const anyFailed = results.some(r => r.status === 'rejected');
+      if (anyFailed) {
+        await closeBrowser(false, true);
+        if (!fatalFailure) {
+          const exit = await request('guest-exit').catch(() => null);
+          if (typeof exit === 'number') {
+            throw await startupError('QEMU exited before guest readiness', new Error('Exit status ' + exit));
           }
-          if (traceDir) restoreArgs.retries = retries;
-          return {
-            page,
-            baseURL: 'http://127.0.0.1:' + config.app_port,
-            root: config.root,
-            httpURL: endpoint.http,
-            guestAdapter: endpoint.adapter,
-            mockControl: endpoint.mockControl,
-          };
-        } catch (cause) {
-          error = cause;
-          retries += 1;
-          await closeBrowser();
-          await traced('node', 'reconnect.retry_sleep', { ...baseArgs, retry: retries }, () =>
-            new Promise(resolve => setTimeout(resolve, 10)));
         }
+        const priority = [
+          'Chromium/CDP unavailable',
+          'Guest application readiness failed',
+          'Guest adapter readiness failed',
+          'Guest restore validation failed',
+        ];
+        if (fatalFailure) {
+          throw await startupError(fatalFailure.stage, fatalFailure.cause);
+        }
+        const hasRealError = priority.some(candidate => !completedStages.has(candidate) && stageErrors.has(candidate));
+        if (deadlineExpired && !hasRealError) {
+          for (const candidate of priority) {
+            if (scheduledStages.has(candidate) && !completedStages.has(candidate)) {
+              stageErrors.set(candidate, new Error(candidate + ' timed out'));
+            }
+          }
+        }
+        for (const candidate of priority) {
+          if (!completedStages.has(candidate) && stageErrors.has(candidate)) {
+            throw await startupError(candidate, stageErrors.get(candidate));
+          }
+        }
+        const fallbackStage = priority.find(c => scheduledStages.has(c) && !completedStages.has(c)) ?? priority[useBrowser ? 0 : 1];
+        const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')!;
+        throw await startupError(fallbackStage, firstRejected.reason);
       }
-      const exit = await request('guest-exit').catch(() => null);
-      if (typeof exit === 'number') {
-        throw await startupError('QEMU exited before guest readiness', new Error('Exit status ' + exit));
+      if (traceDir) {
+        restoreArgs.retries = retries;
+        restoreArgs.concurrent = true;
       }
-      throw await startupError(stage, error);
+      return {
+        page,
+        baseURL: 'http://127.0.0.1:' + config.app_port,
+        root: config.root,
+        httpURL: endpoint.http,
+        guestAdapter: endpoint.adapter,
+        mockControl: endpoint.mockControl,
+      };
     });
   };
 
@@ -998,9 +1259,14 @@ export async function physicalBranches(
           });
         });
         return restored;
-      } catch {
+      } catch (cause) {
         invalidated.add(entries[index].key);
-        await test.step(redact('Invalidated cached branch ' + entries[index].name), async () => {});
+        await test.step(redact('Invalidated cached branch ' + entries[index].name), async () => {
+          await test.info().attach('restore failure', {
+            body: JSON.stringify({ error: sanitizeTraceString(errorDetail(cause)) }),
+            contentType: 'application/json',
+          });
+        });
         return undefined;
       }
     };

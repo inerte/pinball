@@ -13,6 +13,7 @@ excluded from warm statistics, and replenished up to the requested warm round co
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -40,15 +41,49 @@ def hashes(d):
     return {n: sh(d, n) for n in FILES}
 
 
-def set_toml(path, key, val):
+def parse_variant_spec(raw):
+    name, spec = raw.split("=", 1)
+    if "?" in spec:
+        repo, query = spec.split("?", 1)
+        overrides = dict(parse_qsl(query, keep_blank_values=True))
+    else:
+        repo, overrides = spec, {}
+    return name, repo, overrides
+
+
+def set_toml_value(path, key, val):
     t = path.read_text()
-    t2, c = re.subn(r"(^%s\s*=\s*)\d+" % re.escape(key), r"\g<1>%d" % val, t, flags=re.M)
+    rendered = val if isinstance(val, int) else json.dumps(str(val))
+    pattern = re.compile(r"^([ \t]*%s[ \t]*=[ \t]*).*$" % re.escape(key), flags=re.M)
+    t2, c = pattern.subn(lambda m: m.group(1) + str(rendered), t, count=1)
     if c == 0:
-        if key == "cpus":
-            t2, c = re.subn(r"(^memory_mib\s*=\s*\d+)", r"\1\ncpus = %d" % val, t, flags=re.M)
+        # Insert inside the same guest/readiness table as ready_path when possible.
+        ready_re = re.compile(r"(^[ \t]*ready_path[ \t]*=[^\n]*$)", flags=re.M)
+        if key == "restore_path" and ready_re.search(t):
+            t2 = ready_re.sub(lambda m: m.group(1) + "\nrestore_path = " + str(rendered), t, count=1)
+            c = 1
+        elif key == "cpus":
+            t2, c = re.subn(r"(^memory_mib\s*=\s*\d+)", r"\1\ncpus = %s" % rendered, t, flags=re.M)
         if c == 0:
             raise RuntimeError("cannot set " + key)
     path.write_text(t2)
+
+
+def set_toml(path, key, val):
+    set_toml_value(path, key, val)
+
+
+def apply_base_toml(path, base_text, max_cache_gib, cpus, workers, overrides):
+    path.write_text(base_text)
+    set_toml_value(path, "max_cache_gib", max_cache_gib)
+    if cpus:
+        set_toml_value(path, "cpus", cpus)
+    set_toml_value(path, "max_concurrent", workers)
+    for k, v in overrides.items():
+        if v.isdigit():
+            set_toml_value(path, k, int(v))
+        else:
+            set_toml_value(path, k, v)
 
 
 def noise():
@@ -92,7 +127,9 @@ def run_benchmark(a, project_dir):
     dest = project_dir / "node_modules" / "pinball-runtime"
     a.out_dir.mkdir(parents=True, exist_ok=True)
     a.artifact_dir.mkdir(parents=True, exist_ok=True)
-    variants = [v.split("=", 1) for v in a.variant]
+    parsed_variants = [parse_variant_spec(v) for v in a.variant]
+    variants = [(name, repo) for name, repo, _ in parsed_variants]
+    variant_map = {name: (repo, overrides) for name, repo, overrides in parsed_variants}
     toml = project_dir / "pinball.toml"
     orig = toml.read_text()
     cold = [x for x in a.cold_variants.split(",") if x]
@@ -106,31 +143,31 @@ def run_benchmark(a, project_dir):
         if a.cpus:
             set_toml(toml, "cpus", a.cpus)
         n0 = noise()
-        for name, repo in variants:
+        for name, repo, overrides in parsed_variants:
             cli, h, sha = prep(repo, dest, a.skip_build)
-            info[name] = {"repo": repo, "sha": sha, "runtime_sha256": h,
+            info[name] = {"repo": repo, "sha": sha, "runtime_sha256": h, "toml_overrides": overrides,
                           "branch": baseline.run_cmd(["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()}
             if meta0 is None:
                 meta0 = baseline.collect_metadata(cli, project_dir)
         os.environ.update(env_extra)
         for name in cold:
-            repo = dict(variants)[name]
+            repo, overrides = variant_map[name]
             cli, h, sha = prep(repo, dest, True)
-            set_toml(toml, "max_concurrent", a.cold_workers)
+            apply_base_toml(toml, orig, a.max_cache_gib, a.cpus, a.cold_workers, overrides)
             r = baseline.run_suite(cli, project_dir, "%s-w%d-cold" % (name, a.cold_workers))
             r["variant"] = name
             r["is_cold"] = True
             runs.append(r)
-        set_toml(toml, "max_concurrent", a.workers)
         max_rounds = a.rounds + 2
         rnd = 0
         while rnd < max_rounds and any(warm_counts[n] < a.rounds for n, _ in variants):
             rnd += 1
-            order = variants if rnd % 2 == 1 else list(reversed(variants))
-            for name, repo in order:
+            order = parsed_variants if rnd % 2 == 1 else list(reversed(parsed_variants))
+            for name, repo, overrides in order:
                 if rnd > a.rounds and warm_counts[name] >= a.rounds:
                     continue
                 cli, h, sha = prep(repo, dest, True)
+                apply_base_toml(toml, orig, a.max_cache_gib, a.cpus, a.workers, overrides)
                 r = baseline.run_suite(cli, project_dir, "%s-w%d-warm-r%d" % (name, a.workers, rnd))
                 r["variant"] = name
                 r["round"] = rnd
@@ -141,8 +178,9 @@ def run_benchmark(a, project_dir):
                     warm_counts[name] += 1
                 runs.append(r)
         if a.trace:
-            for name, repo in variants:
+            for name, repo, overrides in parsed_variants:
                 cli, h, sha = prep(repo, dest, True)
+                apply_base_toml(toml, orig, a.max_cache_gib, a.cpus, a.workers, overrides)
                 td = Path("/tmp/pb-trace-%s-%s-w%d" % (a.label.lower(), name.lower(), a.workers))
                 shutil.rmtree(td, ignore_errors=True)
                 r = baseline.run_suite(cli, project_dir, "%s-w%d-trace" % (name, a.workers), trace_dir=td)
@@ -193,7 +231,7 @@ def main():
     ap.add_argument("--label", required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--artifact-dir", type=Path, required=True)
-    ap.add_argument("--variant", action="append", required=True, help="NAME=/repo/path")
+    ap.add_argument("--variant", action="append", required=True, help="NAME=/repo/path[?key=val&...]")
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--cpus", type=int, default=None)
