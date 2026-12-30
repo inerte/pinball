@@ -2,7 +2,7 @@
 
 - **Branch:** `perf/virtualization` (separate commit on top of `4d86b96` / Experiment 011 so E1 and E2 can be attributed independently)
 - **Matrix slot:** E2 (**requires managed guest image rebuild**)
-- **Status:** **Deferred to Draft PR #25** (`perf/virtualization-guest-init-draft`, split from PR #21) — requires managed guest rebuild & measurement before merging. Can be evaluated alongside D2 (`cdp-relay.py`) when a guest rebuild environment is available.
+- **Status:** **Closed without merging (Draft PR #25 evaluated against rebuilt managed guest images in [Experiment 021](021-managed-guest-pr25-pr26-evaluation.md)).** `/dev/shm` alone (Variant C) showed mixed results (`-1.3%` med / `3/5` wins, but `+6.00s` cold, `+2.31s` trace, and no disk I/O drop); safe background-service suppression flags alone (Variant D) lost `0/5` paired rounds in the clean re-run (`+2.0%` med). The 3 timer-throttling/renderer-backgrounding/occlusion flags were excluded on behavioral fidelity grounds.
 
 ## Hypothesis
 
