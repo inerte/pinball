@@ -81,51 +81,123 @@ def sha256(path):
 
 
 def debian_archive(cache, layer):
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     archive = cache / f"debian-{layer}.tar.gz"
-    if archive.exists() and sha256(archive) == layer:
-        return archive
+    with (cache / ".downloads.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if archive.exists() and sha256(archive) == layer:
+            return archive
 
-    with urlopen(
-        "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull", timeout=20
-    ) as response:
-        token = json.load(response)["token"]
-    request = Request(
-        f"https://registry-1.docker.io/v2/library/debian/blobs/sha256:{layer}",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    with tempfile.TemporaryDirectory(dir=cache) as directory:
-        pending = Path(directory) / archive.name
-        with urlopen(request, timeout=60) as response, pending.open("wb") as output:
-            shutil.copyfileobj(response, output)
-        if sha256(pending) != layer:
-            raise RuntimeError("Debian root filesystem does not match the pinned digest")
-        pending.replace(archive)
-    return archive
+        with urlopen(
+            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull", timeout=20
+        ) as response:
+            token = json.load(response)["token"]
+        request = Request(
+            f"https://registry-1.docker.io/v2/library/debian/blobs/sha256:{layer}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            pending = Path(directory) / archive.name
+            with urlopen(request, timeout=60) as response, pending.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            if sha256(pending) != layer:
+                raise RuntimeError("Debian root filesystem does not match the pinned digest")
+            pending.replace(archive)
+        return archive
 
 
 def boot_files(cache, profile):
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     boot = cache / f"boot-{profile['arch']}"
     kernel, initrd = boot / "vmlinuz-virt", boot / "initramfs-virt"
-    if kernel.is_file() and initrd.is_file():
+    with (cache / ".downloads.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if kernel.is_file() and initrd.is_file():
+            return kernel, initrd
+        if shutil.which("bsdtar") is None:
+            raise RuntimeError(
+                "bsdtar is required to extract the Alpine boot ISO (install libarchive-tools on Linux)"
+            )
+        alpine_arch = profile["alpine_arch"]
+        iso = f"alpine-virt-{ALPINE_RELEASE}-{alpine_arch}.iso"
+        url = f"https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/{alpine_arch}/{iso}"
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            stage = Path(directory)
+            run("curl", "-fsSLO", url, "-O", url + ".sha256", cwd=stage)
+            expected = (stage / (iso + ".sha256")).read_text().split()[0]
+            if sha256(stage / iso) != expected:
+                raise RuntimeError(f"Alpine boot ISO {iso} does not match its published SHA-256 checksum")
+            run("bsdtar", "-xf", iso, "boot/vmlinuz-virt", "boot/initramfs-virt", cwd=stage)
+            boot.mkdir(exist_ok=True)
+            for target in (kernel, initrd):
+                (stage / "boot" / target.name).replace(target)
         return kernel, initrd
-    if shutil.which("bsdtar") is None:
-        raise RuntimeError(
-            "bsdtar is required to extract the Alpine boot ISO (install libarchive-tools on Linux)"
-        )
-    alpine_arch = profile["alpine_arch"]
-    iso = f"alpine-virt-{ALPINE_RELEASE}-{alpine_arch}.iso"
-    url = f"https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/{alpine_arch}/{iso}"
-    with tempfile.TemporaryDirectory(dir=cache) as directory:
-        stage = Path(directory)
-        run("curl", "-fsSLO", url, "-O", url + ".sha256", cwd=stage)
-        expected = (stage / (iso + ".sha256")).read_text().split()[0]
-        if sha256(stage / iso) != expected:
-            raise RuntimeError(f"Alpine boot ISO {iso} does not match its published SHA-256 checksum")
-        run("bsdtar", "-xf", iso, "boot/vmlinuz-virt", "boot/initramfs-virt", cwd=stage)
-        boot.mkdir(exist_ok=True)
-        for target in (kernel, initrd):
-            (stage / "boot" / target.name).replace(target)
-    return kernel, initrd
+
+
+def copy_disk(src, dst):
+    if platform.system() == "Darwin":
+        result = subprocess.run(["cp", "-c", str(src), str(dst)], stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return
+    elif shutil.which("cp") is not None:
+        result = subprocess.run(["cp", "--reflink=auto", str(src), str(dst)], stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return
+    shutil.copyfile(src, dst)
+
+
+def ensure_base_disk(cache, profile, kernel, initrd, base_packages):
+    base_inputs = {
+        "schema": 1,
+        "arch": profile["arch"],
+        "debian_layer": profile["debian_layer"],
+        "kernel": sha256(kernel),
+        "initrd": sha256(initrd),
+        "init": sha256(MANAGED / "init"),
+        "base_packages": list(base_packages),
+    }
+    base_key = hashlib.sha256(json.dumps(base_inputs, sort_keys=True).encode()).hexdigest()[:16]
+    base_disk = cache / f"base-{base_key}.qcow2"
+    base_meta = cache / f"base-{base_key}.json"
+    with (cache / f"base-{base_key}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if base_disk.is_file() and base_meta.is_file():
+            try:
+                if json.loads(base_meta.read_text()) == base_inputs:
+                    return base_disk
+            except json.JSONDecodeError:
+                pass
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            stage = Path(directory)
+            shutil.copy2(MANAGED / "init", stage / "pinball-init")
+            os.chmod(stage / "pinball-init", 0o755)
+            shutil.copyfile(debian_archive(cache, profile["debian_layer"]), stage / "linux-root.tar.gz")
+            (stage / "base-packages").write_text((" ".join(base_packages) + "\n") if base_packages else "")
+            provision_initrd = stage / "base.initrd"
+            write_initrd(initrd, provision_initrd, stage, ["pinball-init", "linux-root.tar.gz", "base-packages"])
+            disk = stage / base_disk.name
+            run("qemu-img", "create", "-f", "qcow2", disk, "4G")
+            boot_log = cache / f"base-{base_key}.provision.log"
+            console = profile["console"]
+            with boot_log.open("wb") as log:
+                run(
+                    profile["qemu_bin"], *profile["machine_args"],
+                    "-m", "3072", "-smp", "2", "-display", "none", "-serial", "stdio", "-no-reboot",
+                    "-kernel", kernel, "-initrd", provision_initrd,
+                    "-append", f"console={console} rdinit=/pinball-init panic=1 quiet pinball_provision_base",
+                    "-drive", f"if=none,format=qcow2,file={disk},id=disk", "-device", f"{profile['blk_device']},drive=disk",
+                    "-netdev", "user,id=net", "-device", f"{profile['net_device']},netdev=net",
+                    timeout=600, stdout=log, stderr=subprocess.STDOUT,
+                )
+            serial = boot_log.read_text(errors="replace")
+            if "PINBALL managed base provisioned" not in serial:
+                tail = "\n".join(serial.splitlines()[-40:])
+                raise RuntimeError(f"Base guest provisioning failed. See {boot_log}\n{tail}")
+            meta_tmp = stage / base_meta.name
+            meta_tmp.write_text(json.dumps(base_inputs, indent=2) + "\n")
+            disk.replace(base_disk)
+            meta_tmp.replace(base_meta)
+        return base_disk
 
 
 def write_initrd(base, destination, staging, paths):
@@ -167,22 +239,24 @@ def prepare_locked(payload, browser, output, cache):
             print(json.dumps(current))
             return
 
+    base_packages = ["chromium"] if browser_value == "/usr/bin/chromium" else []
+    base_disk = ensure_base_disk(cache, profile, kernel, initrd, base_packages)
+
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         stage = Path(directory)
         shutil.copy2(MANAGED / "init", stage / "pinball-init")
         os.chmod(stage / "pinball-init", 0o755)
         shutil.copy2(MANAGED / "cdp-relay.py", stage / "cdp-relay.py")
         shutil.copy2(RUNTIME / "guest-adapter.py", stage / "guest-adapter.py")
-        shutil.copyfile(debian_archive(cache, profile["debian_layer"]), stage / "linux-root.tar.gz")
         shutil.copyfile(payload, stage / "app.tar")
         (stage / "browser-command").write_text((browser_value + "\n") if browser_value else "")
         prepared = stage / "prepared"
         prepared.mkdir()
         provision_initrd = stage / "provision.initrd"
         write_initrd(initrd, provision_initrd, stage,
-                     ["pinball-init", "linux-root.tar.gz", "app.tar", "cdp-relay.py", "guest-adapter.py", "browser-command"])
+                     ["pinball-init", "app.tar", "cdp-relay.py", "guest-adapter.py", "browser-command"])
         disk = prepared / "root.qcow2"
-        run("qemu-img", "create", "-f", "qcow2", disk, "4G")
+        copy_disk(base_disk, disk)
         boot_log = output.with_suffix(".provision.log")
         console = profile["console"]
         with boot_log.open("wb") as log:
@@ -190,7 +264,7 @@ def prepare_locked(payload, browser, output, cache):
                 profile["qemu_bin"], *profile["machine_args"],
                 "-m", "3072", "-smp", "2", "-display", "none", "-serial", "stdio", "-no-reboot",
                 "-kernel", kernel, "-initrd", provision_initrd,
-                "-append", f"console={console} rdinit=/pinball-init panic=1 quiet pinball_provision",
+                "-append", f"console={console} rdinit=/pinball-init panic=1 quiet pinball_provision_app",
                 "-drive", f"if=none,format=qcow2,file={disk},id=disk", "-device", f"{profile['blk_device']},drive=disk",
                 "-netdev", "user,id=net", "-device", f"{profile['net_device']},netdev=net",
                 timeout=600, stdout=log, stderr=subprocess.STDOUT,
