@@ -2,13 +2,14 @@
 
 Living prioritized list of optimizations anchored to measured data in [runs/](runs/) and [experiments/](experiments/).
 
-## Consolidated `main` (`91217fd`) Authoritative Baseline
+## Consolidated `main` (`c59231d`) Authoritative Baseline
 
-See [Experiment 019](experiments/019-integrated-main-baseline.md) and [runs/2026-12-30-macos-m4-24gb-emilia-integrated-main](runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md) (`1,520/1,520` passed, 0 failures, 0 flakes; daytime `~3.8c` external CPU load disclosed — compare only within the same interleaved window):
+See [Experiment 019](experiments/019-integrated-main-baseline.md) and [quiescent run report](runs/2026-12-30-macos-m4-24gb-emilia-integrated-main-quiescent/report.md) (`1,520/1,520` passed, 0 failures, 0 flakes; `main` won **5/5** interleaved `w=8` rounds):
 
-- **`prev` (`cee027a`, `w=8`, `n=5`):** `53.20s` med (`51.06–67.25s`, cold `w=3` `151.16s`).
-- **`main` (`91217fd`, `w=8`, `n=5`):** **`53.02s` med** (`50.71–67.20s`, `0.0 MiB` swap Δ all 5 rounds, cold `w=3` `160.94s`, warm `w=3` `76.79s` med).
-- Traced `w=8`: `qemu.create_overlay` **`13.0×` med**, `cdp.connect` **`-63.1%` tot**, `reconnect.retry_sleep` **`-52.6%`**, `browser.close` **`-56.3%` tot**, `snapshot.restore` **`-30.3%` tot** — absorbing restored `guest.ready_check` (`95/95`, `29.3s` cum).
+- **`prev` (`cee027a`, `w=8`, `n=5`):** `34.78s` med (`33.99–37.29s`, cold `w=3` `111.16s`, `32` reconnect retries).
+- **`main` (`c59231d`, `w=8`, `n=5`):** **`33.02s` med** (`32.71–33.80s`, `2.88 tests/s`, **`-1.76s` / `-5.1%`**, `3.49×` faster than original `115.39s` baseline, cold `w=3` **`107.62s`**, warm `w=3` **`59.95s`** med, **`0` reconnect retries**).
+- Traced `w=8`: `reconnect.retry_sleep` **`32 → 0`**, `cdp.connect` **`-90.6%` tot**, `cdp.version_check` **`-58.6%` tot**, `qemu.create_overlay` **`13.4×` med**, `browser.close` **`-52.5%` tot**, `snapshot.restore` **`-62.7%` tot** — while restoring `guest.ready_check` (`95/95`, `20.9s` tot).
+- Earlier `~3.8c` BG3-contended stress run ([report](runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md)): `prev` `53.20s` vs `main` `53.02s` med (`1,520/1,520` passed).
 
 ## Completed & Measured (`perf/investigation`)
 

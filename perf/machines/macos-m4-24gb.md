@@ -19,7 +19,7 @@ max_concurrent = 8
 max_cache_gib = 40
 ```
 
-- **Optimal concurrency & vCPU:** `cpus = 2, w = 8` (`33.10s` warm median on Matrix G, `33.67s` on Baseline B, `0.0 MiB` swap). `cpus = 1` regresses **+10.0%** at `w = 8` (`37.85s` vs `34.40s`, cold `+30.5s`) and even `cpus = 1, w = 10` (`36.09s` med) trails `cpus = 2, w = 8`. Keep `PINBALL_SCHEDULER=legacy` (zero-padded filenames) as the default on `w = 8` — Matrix F v2 proved `global-lpt` inflates cumulative `test.total` by `+25.2s` (`+4.94s` wall).
+- **Optimal concurrency & vCPU:** `cpus = 2, w = 8` (**`33.02s` warm median / `2.88 tests/s` / `107.62s` cold** on consolidated `main` `c59231d`, `0` retries, `0.0 MiB` swap; `34.78s` on `cee027a` in the same window). `cpus = 1` regresses **+10.0%** at `w = 8` (`37.85s` vs `34.40s`, cold `+30.5s`) and even `cpus = 1, w = 10` (`36.09s` med) trails `cpus = 2, w = 8`. Keep `PINBALL_SCHEDULER=legacy` (zero-padded filenames) as the default on `w = 8` — Matrix F v2 proved `global-lpt` inflates cumulative `test.total` by `+25.2s` (`+4.94s` wall).
 - **Physical memory per guest:** `228 MB` before browser interaction, `234 MB` after (`footprint <pid>`). `ps` RSS reports ~`510 MiB` because it double-counts shared `ram.bin` pages.
 - **APFS disk accounting note:** 18 snapshots show `39.28 GiB` conservative `allocated_bytes` (each `ram.bin` appears 2.0 GiB), while actual physical APFS delta is ~6–7 GiB due to CoW extent sharing. Keeping `~50+ GiB` free disk prevents page-cache throttling (`B` shifted from `38.02s` at `38 GiB` free to `33.67–33.90s` at `56–66 GiB` free).
 
@@ -29,3 +29,4 @@ max_cache_gib = 40
 - [2026-12-30-macos-m4-24gb-emilia-baseline-a](../runs/2026-12-30-macos-m4-24gb-emilia-baseline-a/report.md)
 - [2026-12-30-macos-m4-24gb-emilia-matrix-g](../runs/2026-12-30-macos-m4-24gb-emilia-matrix-g/report.md) (see [Experiment 018](../experiments/018-matrix-b-through-h-comparison.md) for Matrices B–H)
 - [2026-12-30-macos-m4-24gb-emilia-integrated-main](../runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md) (consolidated `main` `91217fd` vs `cee027a`, [Experiment 019](../experiments/019-integrated-main-baseline.md); daytime `~3.8c` background host load disclosed)
+- [2026-12-30-macos-m4-24gb-emilia-integrated-main-quiescent](../runs/2026-12-30-macos-m4-24gb-emilia-integrated-main-quiescent/report.md) (**authoritative quiescent baseline**: `main` `c59231d` **`33.02s`** vs `cee027a` `34.78s`, 5/5 rounds, 0 retries)
