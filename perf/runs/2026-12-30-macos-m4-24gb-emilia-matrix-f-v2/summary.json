@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "run_id": "2026-12-30-macos-m4-24gb-emilia-matrix-f-v2",
+  "date": "2026-12-30",
+  "machine_id": "macos-m4-24gb",
+  "machine": {
+    "label": "Mac mini M4 (10c, 24 GiB)",
+    "os": "macOS 27.2.1 (26B131)",
+    "arch": "arm64",
+    "cpu": "Apple M4 (4P+6E)",
+    "cores": 10,
+    "ram_gib": 24,
+    "hypervisor": "QEMU 11.2.0 HVF",
+    "storage": "APFS"
+  },
+  "pinball": {
+    "base_sha": "69f6709",
+    "branch": "perf/scheduler v2 (split files, on B 6d89217)",
+    "snapshot_format": "mmap-v2"
+  },
+  "workload": {
+    "name": "emilia",
+    "ref": "0fa43fad",
+    "scenarios": 56,
+    "executions": 95,
+    "branches": 9,
+    "snapshots": 18
+  },
+  "entries": [
+    {
+      "label": "Matrix F v2: legacy zero-pad (w=8, n=5)",
+      "workers": 8,
+      "cold_s": 103.78,
+      "warm_med_s": 32.01,
+      "warm_min_s": 31.52,
+      "warm_max_s": 33.99,
+      "tests_per_sec": 2.97,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "Matrix F v2: proj-lpt split (w=8, n=5)",
+      "workers": 8,
+      "cold_s": null,
+      "warm_med_s": 33.35,
+      "warm_min_s": 31.65,
+      "warm_max_s": 34.25,
+      "tests_per_sec": 2.85,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "Matrix F v2: global-lpt split (w=8, n=5)",
+      "workers": 8,
+      "cold_s": null,
+      "warm_med_s": 36.95,
+      "warm_min_s": 35.1,
+      "warm_max_s": 37.03,
+      "tests_per_sec": 2.57,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    }
+  ]
+}
