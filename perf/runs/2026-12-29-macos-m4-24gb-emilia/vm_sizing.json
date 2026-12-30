@@ -1,0 +1,1366 @@
+{
+  "subset": [
+    "tests/chat.pinball",
+    "tests/navigation.pinball",
+    "tests/photos.pinball",
+    "tests/connections.pinball"
+  ],
+  "results": [
+    {
+      "memory_mib": 2048,
+      "cpus": 2,
+      "cold_c4": {
+        "label": "mem2048-cpu2-c4-cold",
+        "total_wall_s": 43.611,
+        "passed": 12,
+        "total": 12,
+        "all_ok": true,
+        "qemu_rss_max_mib": 2871.88,
+        "swap_delta_mib": -16.0,
+        "files": [
+          {
+            "label": "mem2048-cpu2-c4-cold:chat",
+            "test_file": "tests/chat.pinball",
+            "exit_code": 0,
+            "wall_s": 22.075,
+            "passed": 2,
+            "total": 2,
+            "host_metrics": {
+              "sample_count": 41,
+              "qemu_count_max": 2,
+              "qemu_cpu_pct": {
+                "count": 41,
+                "total": 1843.4,
+                "min": 0.0,
+                "mean": 44.96,
+                "median": 20.9,
+                "p95": 157.7,
+                "max": 173.0
+              },
+              "qemu_rss_mib": {
+                "count": 41,
+                "total": 37959.97,
+                "min": 0.0,
+                "mean": 925.85,
+                "median": 845.84,
+                "p95": 2854.05,
+                "max": 2871.98
+              },
+              "total_tracked_cpu_pct": {
+                "count": 41,
+                "total": 3708.4,
+                "min": 9.8,
+                "mean": 90.45,
+                "median": 87.4,
+                "p95": 174.6,
+                "max": 215.3
+              },
+              "mem_free_pct": {
+                "count": 41,
+                "total": 2289,
+                "min": 55,
+                "mean": 55.83,
+                "median": 56,
+                "p95": 56.0,
+                "max": 56
+              },
+              "disk_io_mb_s": {
+                "count": 21,
+                "total": 12063.01,
+                "min": 6.49,
+                "mean": 574.43,
+                "median": 431.85,
+                "p95": 1661.4,
+                "max": 1776.98
+              },
+              "disk_io_tps": {
+                "count": 21,
+                "total": 201194.0,
+                "min": 248.0,
+                "mean": 9580.67,
+                "median": 8064.0,
+                "p95": 19867.0,
+                "max": 35009.0
+              },
+              "swap_start_mib": 14661.12,
+              "swap_end_mib": 14653.12,
+              "swap_delta_mib": -8.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 659381,
+                "Pageouts": 16,
+                "Swapins": 480,
+                "Swapouts": 0,
+                "Compressions": 55915,
+                "Decompressions": 90925
+              },
+              "pageout_mib": 0.25,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c4-cold:navigation",
+            "test_file": "tests/navigation.pinball",
+            "exit_code": 0,
+            "wall_s": 5.439,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 11,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 11,
+                "total": 207.8,
+                "min": 0.0,
+                "mean": 18.89,
+                "median": 0.0,
+                "p95": 56.15,
+                "max": 58.9
+              },
+              "qemu_rss_mib": {
+                "count": 11,
+                "total": 2983.62,
+                "min": 0.0,
+                "mean": 271.24,
+                "median": 0.0,
+                "p95": 759.82,
+                "max": 763.95
+              },
+              "total_tracked_cpu_pct": {
+                "count": 11,
+                "total": 797.5,
+                "min": 6.1,
+                "mean": 72.5,
+                "median": 88.3,
+                "p95": 108.7,
+                "max": 119.0
+              },
+              "mem_free_pct": {
+                "count": 11,
+                "total": 619,
+                "min": 56,
+                "mean": 56.27,
+                "median": 56,
+                "p95": 57.0,
+                "max": 57
+              },
+              "disk_io_mb_s": {
+                "count": 5,
+                "total": 3580.68,
+                "min": 13.9,
+                "mean": 716.14,
+                "median": 584.01,
+                "p95": 1689.75,
+                "max": 1831.43
+              },
+              "disk_io_tps": {
+                "count": 5,
+                "total": 22228.0,
+                "min": 506.0,
+                "mean": 4445.6,
+                "median": 4817.0,
+                "p95": 8719.2,
+                "max": 9232.0
+              },
+              "swap_start_mib": 14653.12,
+              "swap_end_mib": 14653.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 229715,
+                "Pageouts": 58,
+                "Swapins": 12,
+                "Swapouts": 0,
+                "Compressions": 510,
+                "Decompressions": 19413
+              },
+              "pageout_mib": 0.91,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c4-cold:photos",
+            "test_file": "tests/photos.pinball",
+            "exit_code": 0,
+            "wall_s": 12.571,
+            "passed": 8,
+            "total": 8,
+            "host_metrics": {
+              "sample_count": 24,
+              "qemu_count_max": 4,
+              "qemu_cpu_pct": {
+                "count": 24,
+                "total": 640.3,
+                "min": 0.0,
+                "mean": 26.68,
+                "median": 10.75,
+                "p95": 118.15,
+                "max": 180.8
+              },
+              "qemu_rss_mib": {
+                "count": 24,
+                "total": 10255.61,
+                "min": 0.0,
+                "mean": 427.32,
+                "median": 482.92,
+                "p95": 1004.95,
+                "max": 1266.88
+              },
+              "total_tracked_cpu_pct": {
+                "count": 24,
+                "total": 2377.3,
+                "min": 9.3,
+                "mean": 99.05,
+                "median": 51.05,
+                "p95": 303.88,
+                "max": 378.3
+              },
+              "mem_free_pct": {
+                "count": 24,
+                "total": 1345,
+                "min": 55,
+                "mean": 56.04,
+                "median": 56.0,
+                "p95": 57.0,
+                "max": 57
+              },
+              "disk_io_mb_s": {
+                "count": 12,
+                "total": 4831.42,
+                "min": 9.05,
+                "mean": 402.62,
+                "median": 234.1,
+                "p95": 1347.89,
+                "max": 1555.13
+              },
+              "disk_io_tps": {
+                "count": 12,
+                "total": 65543.0,
+                "min": 282.0,
+                "mean": 5461.92,
+                "median": 2582.5,
+                "p95": 14833.45,
+                "max": 16407.0
+              },
+              "swap_start_mib": 14653.12,
+              "swap_end_mib": 14653.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 279119,
+                "Pageouts": 103,
+                "Swapins": 110,
+                "Swapouts": 0,
+                "Compressions": 182624,
+                "Decompressions": 80062
+              },
+              "pageout_mib": 1.61,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c4-cold:connections",
+            "test_file": "tests/connections.pinball",
+            "exit_code": 0,
+            "wall_s": 3.45,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 7,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 7,
+                "total": 15.7,
+                "min": 0.0,
+                "mean": 2.24,
+                "median": 0.0,
+                "p95": 10.99,
+                "max": 15.7
+              },
+              "qemu_rss_mib": {
+                "count": 7,
+                "total": 333.42,
+                "min": 0.0,
+                "mean": 47.63,
+                "median": 0.0,
+                "p95": 233.4,
+                "max": 333.42
+              },
+              "total_tracked_cpu_pct": {
+                "count": 7,
+                "total": 461.5,
+                "min": 7.1,
+                "mean": 65.93,
+                "median": 87.1,
+                "p95": 109.65,
+                "max": 114.9
+              },
+              "mem_free_pct": {
+                "count": 7,
+                "total": 400,
+                "min": 57,
+                "mean": 57.14,
+                "median": 57,
+                "p95": 57.7,
+                "max": 58
+              },
+              "disk_io_mb_s": {
+                "count": 3,
+                "total": 3850.04,
+                "min": 899.29,
+                "mean": 1283.35,
+                "median": 1088.58,
+                "p95": 1784.81,
+                "max": 1862.17
+              },
+              "disk_io_tps": {
+                "count": 3,
+                "total": 21783.0,
+                "min": 4728.0,
+                "mean": 7261.0,
+                "median": 8247.0,
+                "p95": 8751.9,
+                "max": 8808.0
+              },
+              "swap_start_mib": 14653.12,
+              "swap_end_mib": 14645.12,
+              "swap_delta_mib": -8.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 248096,
+                "Pageouts": 5,
+                "Swapins": 16,
+                "Swapouts": 0,
+                "Compressions": 0,
+                "Decompressions": 17140
+              },
+              "pageout_mib": 0.08,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          }
+        ]
+      },
+      "cache_stats": {
+        "accounted_bytes": 10910756864,
+        "accounting": "Per-image allocated blocks. Conservative on APFS because clones can share blocks.",
+        "filesystem_free_bytes": 46307262464,
+        "quota_bytes": 42949672960,
+        "remaining_quota_bytes": 32038916096,
+        "snapshot_count": 5
+      },
+      "warm_c4": {
+        "label": "mem2048-cpu2-c4-warm",
+        "total_wall_s": 27.127,
+        "passed": 12,
+        "total": 12,
+        "all_ok": true,
+        "qemu_rss_max_mib": 1422.36,
+        "swap_delta_mib": -43.0,
+        "files": [
+          {
+            "label": "mem2048-cpu2-c4-warm:chat",
+            "test_file": "tests/chat.pinball",
+            "exit_code": 0,
+            "wall_s": 7.069,
+            "passed": 2,
+            "total": 2,
+            "host_metrics": {
+              "sample_count": 13,
+              "qemu_count_max": 2,
+              "qemu_cpu_pct": {
+                "count": 13,
+                "total": 274.1,
+                "min": 0.0,
+                "mean": 21.08,
+                "median": 10.6,
+                "p95": 86.56,
+                "max": 133.3
+              },
+              "qemu_rss_mib": {
+                "count": 13,
+                "total": 6404.67,
+                "min": 0.0,
+                "mean": 492.67,
+                "median": 822.55,
+                "p95": 997.4,
+                "max": 1159.16
+              },
+              "total_tracked_cpu_pct": {
+                "count": 13,
+                "total": 1116.7,
+                "min": 11.7,
+                "mean": 85.9,
+                "median": 51.3,
+                "p95": 214.28,
+                "max": 250.1
+              },
+              "mem_free_pct": {
+                "count": 13,
+                "total": 753,
+                "min": 57,
+                "mean": 57.92,
+                "median": 58,
+                "p95": 58.4,
+                "max": 59
+              },
+              "disk_io_mb_s": {
+                "count": 7,
+                "total": 1895.5,
+                "min": 2.42,
+                "mean": 270.79,
+                "median": 64.04,
+                "p95": 793.35,
+                "max": 796.86
+              },
+              "disk_io_tps": {
+                "count": 7,
+                "total": 29963.0,
+                "min": 287.0,
+                "mean": 4280.43,
+                "median": 3996.0,
+                "p95": 8218.0,
+                "max": 8380.0
+              },
+              "swap_start_mib": 14645.12,
+              "swap_end_mib": 14645.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 118283,
+                "Pageouts": 66,
+                "Swapins": 557,
+                "Swapouts": 0,
+                "Compressions": 107456,
+                "Decompressions": 146567
+              },
+              "pageout_mib": 1.03,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c4-warm:navigation",
+            "test_file": "tests/navigation.pinball",
+            "exit_code": 0,
+            "wall_s": 5.399,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 11,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 11,
+                "total": 245.0,
+                "min": 0.0,
+                "mean": 22.27,
+                "median": 0.0,
+                "p95": 66.9,
+                "max": 74.4
+              },
+              "qemu_rss_mib": {
+                "count": 11,
+                "total": 2294.73,
+                "min": 0.0,
+                "mean": 208.61,
+                "median": 0.39,
+                "p95": 574.46,
+                "max": 581.8
+              },
+              "total_tracked_cpu_pct": {
+                "count": 11,
+                "total": 917.5,
+                "min": 13.8,
+                "mean": 83.41,
+                "median": 92.0,
+                "p95": 124.8,
+                "max": 134.0
+              },
+              "mem_free_pct": {
+                "count": 11,
+                "total": 588,
+                "min": 46,
+                "mean": 53.45,
+                "median": 54,
+                "p95": 55.0,
+                "max": 55
+              },
+              "disk_io_mb_s": {
+                "count": 5,
+                "total": 2530.75,
+                "min": 13.0,
+                "mean": 506.15,
+                "median": 112.78,
+                "p95": 1605.78,
+                "max": 1901.9
+              },
+              "disk_io_tps": {
+                "count": 5,
+                "total": 17509.0,
+                "min": 354.0,
+                "mean": 3501.8,
+                "median": 3143.0,
+                "p95": 5953.6,
+                "max": 6233.0
+              },
+              "swap_start_mib": 14645.12,
+              "swap_end_mib": 14618.75,
+              "swap_delta_mib": -26.37,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 170664,
+                "Pageouts": 126,
+                "Swapins": 4356,
+                "Swapouts": 3447,
+                "Compressions": 243557,
+                "Decompressions": 152683
+              },
+              "pageout_mib": 1.97,
+              "swapout_mib": 53.86
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c4-warm:photos",
+            "test_file": "tests/photos.pinball",
+            "exit_code": 0,
+            "wall_s": 11.08,
+            "passed": 8,
+            "total": 8,
+            "host_metrics": {
+              "sample_count": 20,
+              "qemu_count_max": 4,
+              "qemu_cpu_pct": {
+                "count": 20,
+                "total": 812.6,
+                "min": 0.0,
+                "mean": 40.63,
+                "median": 11.7,
+                "p95": 169.81,
+                "max": 306.7
+              },
+              "qemu_rss_mib": {
+                "count": 20,
+                "total": 9695.97,
+                "min": 0.0,
+                "mean": 484.8,
+                "median": 401.62,
+                "p95": 1136.5,
+                "max": 1782.86
+              },
+              "total_tracked_cpu_pct": {
+                "count": 20,
+                "total": 2961.8,
+                "min": 10.2,
+                "mean": 148.09,
+                "median": 96.05,
+                "p95": 309.3,
+                "max": 487.8
+              },
+              "mem_free_pct": {
+                "count": 20,
+                "total": 961,
+                "min": 45,
+                "mean": 48.05,
+                "median": 48.0,
+                "p95": 51.0,
+                "max": 51
+              },
+              "disk_io_mb_s": {
+                "count": 11,
+                "total": 8359.37,
+                "min": 13.23,
+                "mean": 759.94,
+                "median": 515.96,
+                "p95": 2057.8,
+                "max": 2476.56
+              },
+              "disk_io_tps": {
+                "count": 11,
+                "total": 107598.0,
+                "min": 816.0,
+                "mean": 9781.64,
+                "median": 5649.0,
+                "p95": 20295.5,
+                "max": 21293.0
+              },
+              "swap_start_mib": 14618.75,
+              "swap_end_mib": 14602.12,
+              "swap_delta_mib": -16.63,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 480801,
+                "Pageouts": 173,
+                "Swapins": 25261,
+                "Swapouts": 23807,
+                "Compressions": 476686,
+                "Decompressions": 309647
+              },
+              "pageout_mib": 2.7,
+              "swapout_mib": 371.98
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c4-warm:connections",
+            "test_file": "tests/connections.pinball",
+            "exit_code": 0,
+            "wall_s": 3.458,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 7,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 7,
+                "total": 17.0,
+                "min": 0.0,
+                "mean": 2.43,
+                "median": 0.0,
+                "p95": 11.9,
+                "max": 17.0
+              },
+              "qemu_rss_mib": {
+                "count": 7,
+                "total": 345.92,
+                "min": 0.0,
+                "mean": 49.42,
+                "median": 0.0,
+                "p95": 242.15,
+                "max": 345.92
+              },
+              "total_tracked_cpu_pct": {
+                "count": 7,
+                "total": 445.0,
+                "min": 6.2,
+                "mean": 63.57,
+                "median": 87.5,
+                "p95": 102.42,
+                "max": 105.0
+              },
+              "mem_free_pct": {
+                "count": 7,
+                "total": 359,
+                "min": 51,
+                "mean": 51.29,
+                "median": 51,
+                "p95": 52.0,
+                "max": 52
+              },
+              "disk_io_mb_s": {
+                "count": 3,
+                "total": 4015.14,
+                "min": 1047.38,
+                "mean": 1338.38,
+                "median": 1077.48,
+                "p95": 1809.0,
+                "max": 1890.28
+              },
+              "disk_io_tps": {
+                "count": 3,
+                "total": 24170.0,
+                "min": 4844.0,
+                "mean": 8056.67,
+                "median": 8104.0,
+                "p95": 10910.2,
+                "max": 11222.0
+              },
+              "swap_start_mib": 14602.12,
+              "swap_end_mib": 14602.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 259041,
+                "Pageouts": 10,
+                "Swapins": 0,
+                "Swapouts": 0,
+                "Compressions": 83348,
+                "Decompressions": 31077
+              },
+              "pageout_mib": 0.16,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          }
+        ]
+      },
+      "warm_c8": {
+        "label": "mem2048-cpu2-c8-warm",
+        "total_wall_s": 26.827,
+        "passed": 12,
+        "total": 12,
+        "all_ok": true,
+        "qemu_rss_max_mib": 3072.05,
+        "swap_delta_mib": -8.0,
+        "files": [
+          {
+            "label": "mem2048-cpu2-c8-warm:chat",
+            "test_file": "tests/chat.pinball",
+            "exit_code": 0,
+            "wall_s": 8.292,
+            "passed": 2,
+            "total": 2,
+            "host_metrics": {
+              "sample_count": 15,
+              "qemu_count_max": 2,
+              "qemu_cpu_pct": {
+                "count": 15,
+                "total": 309.9,
+                "min": 0.0,
+                "mean": 20.66,
+                "median": 9.5,
+                "p95": 80.01,
+                "max": 171.5
+              },
+              "qemu_rss_mib": {
+                "count": 15,
+                "total": 6217.3,
+                "min": 0.0,
+                "mean": 414.49,
+                "median": 680.64,
+                "p95": 826.53,
+                "max": 1148.16
+              },
+              "total_tracked_cpu_pct": {
+                "count": 15,
+                "total": 1281.6,
+                "min": 11.5,
+                "mean": 85.44,
+                "median": 39.6,
+                "p95": 231.37,
+                "max": 289.4
+              },
+              "mem_free_pct": {
+                "count": 15,
+                "total": 749,
+                "min": 48,
+                "mean": 49.93,
+                "median": 50,
+                "p95": 51.3,
+                "max": 52
+              },
+              "disk_io_mb_s": {
+                "count": 8,
+                "total": 1952.52,
+                "min": 5.83,
+                "mean": 244.06,
+                "median": 23.09,
+                "p95": 1010.34,
+                "max": 1266.02
+              },
+              "disk_io_tps": {
+                "count": 8,
+                "total": 26748.0,
+                "min": 340.0,
+                "mean": 3343.5,
+                "median": 1029.5,
+                "p95": 11025.9,
+                "max": 12274.0
+              },
+              "swap_start_mib": 14602.12,
+              "swap_end_mib": 14594.12,
+              "swap_delta_mib": -8.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 122140,
+                "Pageouts": 79,
+                "Swapins": 408,
+                "Swapouts": 0,
+                "Compressions": 104786,
+                "Decompressions": 157236
+              },
+              "pageout_mib": 1.23,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c8-warm:navigation",
+            "test_file": "tests/navigation.pinball",
+            "exit_code": 0,
+            "wall_s": 5.222,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 10,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 10,
+                "total": 214.9,
+                "min": 0.0,
+                "mean": 21.49,
+                "median": 0.0,
+                "p95": 64.76,
+                "max": 69.4
+              },
+              "qemu_rss_mib": {
+                "count": 10,
+                "total": 2079.36,
+                "min": 0.0,
+                "mean": 207.94,
+                "median": 0.0,
+                "p95": 587.55,
+                "max": 589.16
+              },
+              "total_tracked_cpu_pct": {
+                "count": 10,
+                "total": 766.3,
+                "min": 17.4,
+                "mean": 76.63,
+                "median": 88.6,
+                "p95": 127.3,
+                "max": 129.6
+              },
+              "mem_free_pct": {
+                "count": 10,
+                "total": 523,
+                "min": 52,
+                "mean": 52.3,
+                "median": 52.0,
+                "p95": 53.0,
+                "max": 53
+              },
+              "disk_io_mb_s": {
+                "count": 5,
+                "total": 2206.43,
+                "min": 7.67,
+                "mean": 441.29,
+                "median": 52.69,
+                "p95": 1584.78,
+                "max": 1929.07
+              },
+              "disk_io_tps": {
+                "count": 5,
+                "total": 9862.0,
+                "min": 162.0,
+                "mean": 1972.4,
+                "median": 679.0,
+                "p95": 4576.6,
+                "max": 4712.0
+              },
+              "swap_start_mib": 14594.12,
+              "swap_end_mib": 14594.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 137664,
+                "Pageouts": 16,
+                "Swapins": 52,
+                "Swapouts": 0,
+                "Compressions": 92755,
+                "Decompressions": 35032
+              },
+              "pageout_mib": 0.25,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c8-warm:photos",
+            "test_file": "tests/photos.pinball",
+            "exit_code": 0,
+            "wall_s": 9.706,
+            "passed": 8,
+            "total": 8,
+            "host_metrics": {
+              "sample_count": 18,
+              "qemu_count_max": 8,
+              "qemu_cpu_pct": {
+                "count": 18,
+                "total": 1230.1,
+                "min": 0.0,
+                "mean": 68.34,
+                "median": 16.85,
+                "p95": 374.54,
+                "max": 423.5
+              },
+              "qemu_rss_mib": {
+                "count": 18,
+                "total": 14207.77,
+                "min": 0.0,
+                "mean": 789.32,
+                "median": 765.77,
+                "p95": 2836.81,
+                "max": 2997.7
+              },
+              "total_tracked_cpu_pct": {
+                "count": 18,
+                "total": 4187.3,
+                "min": 10.4,
+                "mean": 232.63,
+                "median": 66.05,
+                "p95": 591.02,
+                "max": 612.1
+              },
+              "mem_free_pct": {
+                "count": 18,
+                "total": 919,
+                "min": 49,
+                "mean": 51.06,
+                "median": 52.0,
+                "p95": 52.0,
+                "max": 52
+              },
+              "disk_io_mb_s": {
+                "count": 9,
+                "total": 6625.34,
+                "min": 5.97,
+                "mean": 736.15,
+                "median": 256.73,
+                "p95": 2523.84,
+                "max": 2980.37
+              },
+              "disk_io_tps": {
+                "count": 9,
+                "total": 79167.0,
+                "min": 138.0,
+                "mean": 8796.33,
+                "median": 4528.0,
+                "p95": 21647.4,
+                "max": 23555.0
+              },
+              "swap_start_mib": 14594.12,
+              "swap_end_mib": 14594.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 413027,
+                "Pageouts": 86,
+                "Swapins": 107,
+                "Swapouts": 0,
+                "Compressions": 268143,
+                "Decompressions": 182103
+              },
+              "pageout_mib": 1.34,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem2048-cpu2-c8-warm:connections",
+            "test_file": "tests/connections.pinball",
+            "exit_code": 0,
+            "wall_s": 3.545,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 7,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 7,
+                "total": 0.0,
+                "min": 0.0,
+                "mean": 0.0,
+                "median": 0.0,
+                "p95": 0.0,
+                "max": 0.0
+              },
+              "qemu_rss_mib": {
+                "count": 7,
+                "total": 58.64,
+                "min": 0.0,
+                "mean": 8.38,
+                "median": 0.0,
+                "p95": 41.05,
+                "max": 58.64
+              },
+              "total_tracked_cpu_pct": {
+                "count": 7,
+                "total": 485.8,
+                "min": 13.8,
+                "mean": 69.4,
+                "median": 94.1,
+                "p95": 113.61,
+                "max": 121.2
+              },
+              "mem_free_pct": {
+                "count": 7,
+                "total": 371,
+                "min": 53,
+                "mean": 53,
+                "median": 53,
+                "p95": 53.0,
+                "max": 53
+              },
+              "disk_io_mb_s": {
+                "count": 3,
+                "total": 3998.82,
+                "min": 923.5,
+                "mean": 1332.94,
+                "median": 1189.41,
+                "p95": 1816.26,
+                "max": 1885.91
+              },
+              "disk_io_tps": {
+                "count": 3,
+                "total": 23783.0,
+                "min": 5015.0,
+                "mean": 7927.67,
+                "median": 8904.0,
+                "p95": 9768.0,
+                "max": 9864.0
+              },
+              "swap_start_mib": 14594.12,
+              "swap_end_mib": 14594.12,
+              "swap_delta_mib": 0.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 257246,
+                "Pageouts": 0,
+                "Swapins": 12,
+                "Swapouts": 0,
+                "Compressions": 47241,
+                "Decompressions": 27633
+              },
+              "pageout_mib": 0.0,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          }
+        ]
+      }
+    },
+    {
+      "memory_mib": 1536,
+      "cpus": 2,
+      "cold_c4": {
+        "label": "mem1536-cpu2-c4-cold",
+        "total_wall_s": 462.838,
+        "passed": 1,
+        "total": 12,
+        "all_ok": false,
+        "qemu_rss_max_mib": 2582.73,
+        "swap_delta_mib": -128.0,
+        "files": [
+          {
+            "label": "mem1536-cpu2-c4-cold:chat",
+            "test_file": "tests/chat.pinball",
+            "exit_code": 3,
+            "wall_s": 123.289,
+            "passed": 0,
+            "total": 2,
+            "host_metrics": {
+              "sample_count": 227,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 227,
+                "total": 78876.2,
+                "min": 0.0,
+                "mean": 347.47,
+                "median": 359.5,
+                "p95": 374.97,
+                "max": 386.7
+              },
+              "qemu_rss_mib": {
+                "count": 227,
+                "total": 535548.06,
+                "min": 0.0,
+                "mean": 2359.24,
+                "median": 2420.14,
+                "p95": 2443.41,
+                "max": 2443.66
+              },
+              "total_tracked_cpu_pct": {
+                "count": 227,
+                "total": 81585.9,
+                "min": 11.6,
+                "mean": 359.41,
+                "median": 369.7,
+                "p95": 384.47,
+                "max": 397.7
+              },
+              "mem_free_pct": {
+                "count": 227,
+                "total": 13337,
+                "min": 53,
+                "mean": 58.75,
+                "median": 59,
+                "p95": 61.0,
+                "max": 61
+              },
+              "disk_io_mb_s": {
+                "count": 122,
+                "total": 4750.02,
+                "min": 0.05,
+                "mean": 38.93,
+                "median": 3.34,
+                "p95": 81.21,
+                "max": 1261.75
+              },
+              "disk_io_tps": {
+                "count": 122,
+                "total": 200456.0,
+                "min": 2.0,
+                "mean": 1643.08,
+                "median": 197.5,
+                "p95": 8745.25,
+                "max": 12103.0
+              },
+              "swap_start_mib": 14594.12,
+              "swap_end_mib": 14554.12,
+              "swap_delta_mib": -40.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 150338,
+                "Pageouts": 31,
+                "Swapins": 1918,
+                "Swapouts": 0,
+                "Compressions": 43062,
+                "Decompressions": 323460
+              },
+              "pageout_mib": 0.48,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem1536-cpu2-c4-cold:navigation",
+            "test_file": "tests/navigation.pinball",
+            "exit_code": 3,
+            "wall_s": 123.401,
+            "passed": 0,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 229,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 229,
+                "total": 74412.2,
+                "min": 0.0,
+                "mean": 324.94,
+                "median": 339.5,
+                "p95": 348.86,
+                "max": 354.6
+              },
+              "qemu_rss_mib": {
+                "count": 229,
+                "total": 547666.83,
+                "min": 0.0,
+                "mean": 2391.56,
+                "median": 2457.25,
+                "p95": 2501.97,
+                "max": 2504.38
+              },
+              "total_tracked_cpu_pct": {
+                "count": 229,
+                "total": 77669.8,
+                "min": 9.2,
+                "mean": 339.17,
+                "median": 352.8,
+                "p95": 362.48,
+                "max": 382.9
+              },
+              "mem_free_pct": {
+                "count": 229,
+                "total": 13966,
+                "min": 57,
+                "mean": 60.99,
+                "median": 61,
+                "p95": 62.0,
+                "max": 63
+              },
+              "disk_io_mb_s": {
+                "count": 123,
+                "total": 5208.37,
+                "min": 0.0,
+                "mean": 42.34,
+                "median": 1.52,
+                "p95": 171.08,
+                "max": 2123.09
+              },
+              "disk_io_tps": {
+                "count": 123,
+                "total": 78694.0,
+                "min": 0.0,
+                "mean": 639.79,
+                "median": 61.0,
+                "p95": 2096.9,
+                "max": 14605.0
+              },
+              "swap_start_mib": 14554.12,
+              "swap_end_mib": 14522.12,
+              "swap_delta_mib": -32.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 137697,
+                "Pageouts": 30,
+                "Swapins": 2967,
+                "Swapouts": 0,
+                "Compressions": 278113,
+                "Decompressions": 215891
+              },
+              "pageout_mib": 0.47,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem1536-cpu2-c4-cold:photos",
+            "test_file": "tests/photos.pinball",
+            "exit_code": 1,
+            "wall_s": 119.117,
+            "passed": 0,
+            "total": 8,
+            "host_metrics": {
+              "sample_count": 220,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 220,
+                "total": 70888.0,
+                "min": 0.0,
+                "mean": 322.22,
+                "median": 334.9,
+                "p95": 380.01,
+                "max": 392.8
+              },
+              "qemu_rss_mib": {
+                "count": 220,
+                "total": 519471.95,
+                "min": 0.0,
+                "mean": 2361.24,
+                "median": 2462.98,
+                "p95": 2485.44,
+                "max": 2488.36
+              },
+              "total_tracked_cpu_pct": {
+                "count": 220,
+                "total": 74179.0,
+                "min": 10.2,
+                "mean": 337.18,
+                "median": 348.2,
+                "p95": 389.64,
+                "max": 410.3
+              },
+              "mem_free_pct": {
+                "count": 220,
+                "total": 12886,
+                "min": 57,
+                "mean": 58.57,
+                "median": 59.0,
+                "p95": 60.0,
+                "max": 60
+              },
+              "disk_io_mb_s": {
+                "count": 118,
+                "total": 4967.35,
+                "min": 0.04,
+                "mean": 42.1,
+                "median": 1.24,
+                "p95": 96.18,
+                "max": 2160.04
+              },
+              "disk_io_tps": {
+                "count": 118,
+                "total": 73674.0,
+                "min": 3.0,
+                "mean": 624.36,
+                "median": 52.5,
+                "p95": 1523.75,
+                "max": 20733.0
+              },
+              "swap_start_mib": 14522.12,
+              "swap_end_mib": 14490.12,
+              "swap_delta_mib": -32.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 118115,
+                "Pageouts": 2,
+                "Swapins": 2244,
+                "Swapouts": 0,
+                "Compressions": 263336,
+                "Decompressions": 246746
+              },
+              "pageout_mib": 0.03,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          },
+          {
+            "label": "mem1536-cpu2-c4-cold:connections",
+            "test_file": "tests/connections.pinball",
+            "exit_code": 0,
+            "wall_s": 96.965,
+            "passed": 1,
+            "total": 1,
+            "host_metrics": {
+              "sample_count": 180,
+              "qemu_count_max": 1,
+              "qemu_cpu_pct": {
+                "count": 180,
+                "total": 50506.5,
+                "min": 0.0,
+                "mean": 280.59,
+                "median": 322.15,
+                "p95": 351.12,
+                "max": 357.5
+              },
+              "qemu_rss_mib": {
+                "count": 180,
+                "total": 307691.88,
+                "min": 0.0,
+                "mean": 1709.4,
+                "median": 1313.81,
+                "p95": 2578.22,
+                "max": 2582.56
+              },
+              "total_tracked_cpu_pct": {
+                "count": 180,
+                "total": 53572.9,
+                "min": 10.6,
+                "mean": 297.63,
+                "median": 338.85,
+                "p95": 361.12,
+                "max": 371.0
+              },
+              "mem_free_pct": {
+                "count": 180,
+                "total": 10732,
+                "min": 57,
+                "mean": 59.62,
+                "median": 60.0,
+                "p95": 61.0,
+                "max": 61
+              },
+              "disk_io_mb_s": {
+                "count": 96,
+                "total": 9676.1,
+                "min": 0.13,
+                "mean": 100.79,
+                "median": 4.89,
+                "p95": 646.57,
+                "max": 1519.12
+              },
+              "disk_io_tps": {
+                "count": 96,
+                "total": 207146.0,
+                "min": 8.0,
+                "mean": 2157.77,
+                "median": 233.5,
+                "p95": 15447.25,
+                "max": 22545.0
+              },
+              "swap_start_mib": 14490.12,
+              "swap_end_mib": 14466.12,
+              "swap_delta_mib": -24.0,
+              "vm_page_size": 16384,
+              "vm_delta": {
+                "Pageins": 324704,
+                "Pageouts": 23,
+                "Swapins": 1353,
+                "Swapouts": 0,
+                "Compressions": 236986,
+                "Decompressions": 105700
+              },
+              "pageout_mib": 0.36,
+              "swapout_mib": 0.0
+            },
+            "stderr_tail": ""
+          }
+        ]
+      }
+    }
+  ]
+}

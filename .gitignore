@@ -6,3 +6,4 @@ test-results/
 .pinball/
 
 __pycache__/
+/perf/artifacts/

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { test, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join as joinPath, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@playwright/test/reporter';
@@ -14,6 +14,42 @@ type Context = { baseURL: string; root: string; page?: Page; httpURL: string; gu
 type Check = () => Promise<void>;
 
 const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
+const traceDir = process.env.PINBALL_TRACE_DIR || '';
+let traceReady = false;
+function traceNowUs(): number {
+  return Math.round((performance.timeOrigin + performance.now()) * 1000);
+}
+function traceRecord(cat: string, name: string, tsUs: number, durUs: number, args: Data = {}): void {
+  if (!traceDir) return;
+  try {
+    if (!traceReady) {
+      mkdirSync(traceDir, { recursive: true });
+      traceReady = true;
+    }
+    const line = JSON.stringify({ cat, name, ts_us: tsUs, dur_us: Math.max(0, Math.round(durUs)), pid: process.pid, tid: args.workerIndex ?? 0, args }) + '\n';
+    appendFileSync(joinPath(traceDir, 'node-' + process.pid + '.jsonl'), line);
+  } catch {
+    // Tracing must never affect test outcomes.
+  }
+}
+function currentTestArgs(): Data {
+  try {
+    const info = test.info();
+    return { test: info.title, project: info.project?.name, workerIndex: info.workerIndex };
+  } catch {
+    return {};
+  }
+}
+async function traced<T>(cat: string, name: string, args: Data, fn: (a: Data) => Promise<T>): Promise<T> {
+  if (!traceDir) return fn(args);
+  const tsUs = traceNowUs();
+  const start = performance.now();
+  try {
+    return await fn(args);
+  } finally {
+    traceRecord(cat, name, tsUs, (performance.now() - start) * 1000, args);
+  }
+}
 const redactions = runOptions.redactFile
   ? readFileSync(runOptions.redactFile, 'utf8').split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length)
   : [];
@@ -164,42 +200,45 @@ function mimeTypeForPath(filePath: string): string {
 
 export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   await test.step(redact(p.op), async () => {
-    try {
-      switch (p.op) {
-        case 'http.request': await http(ctx,p,false); break;
-        case 'sqlite.exec': await sqlite(ctx,p); break;
-        case 'mock.stub': await mockControl(ctx, '/stub', p); break;
-        case 'mock.reset': await mockControl(ctx, '/reset', p); break;
-        case 'browser.goto': await ctx.page!.goto(url(ctx,p.path)); break;
-        case 'browser.cookie': await ctx.page!.context().addCookies([{ name:p.name,value:String(p.value),url:url(ctx,'/') }]); break;
-        case 'browser.click': await locator(ctx.page!,p.locator).click(); break;
-        case 'browser.fill': await locator(ctx.page!,p.locator).fill(String(p.value)); break;
-        case 'browser.select': await locator(ctx.page!,p.locator).selectOption(String(p.value)); break;
-        case 'browser.upload': {
-          const rootDir = realpathSync(ctx.root);
-          if (typeof p.path !== 'string' || !p.path || isAbsolute(p.path)) {
-            throw new Error('browser.upload path must be relative to the project root');
+    const tArgs = traceDir ? { ...currentTestArgs(), op: p.op, id: meta.id, path: typeof p.path === 'string' ? p.path : undefined } : {};
+    await traced('step', 'step.mutate', tArgs, async () => {
+      try {
+        switch (p.op) {
+          case 'http.request': await http(ctx,p,false); break;
+          case 'sqlite.exec': await sqlite(ctx,p); break;
+          case 'mock.stub': await mockControl(ctx, '/stub', p); break;
+          case 'mock.reset': await mockControl(ctx, '/reset', p); break;
+          case 'browser.goto': await ctx.page!.goto(url(ctx,p.path)); break;
+          case 'browser.cookie': await ctx.page!.context().addCookies([{ name:p.name,value:String(p.value),url:url(ctx,'/') }]); break;
+          case 'browser.click': await locator(ctx.page!,p.locator).click(); break;
+          case 'browser.fill': await locator(ctx.page!,p.locator).fill(String(p.value)); break;
+          case 'browser.select': await locator(ctx.page!,p.locator).selectOption(String(p.value)); break;
+          case 'browser.upload': {
+            const rootDir = realpathSync(ctx.root);
+            if (typeof p.path !== 'string' || !p.path || isAbsolute(p.path)) {
+              throw new Error('browser.upload path must be relative to the project root');
+            }
+            const resolved = realpathSync(resolvePath(rootDir, p.path));
+            const rel = relativePath(rootDir, resolved);
+            if (rel.startsWith('..') || isAbsolute(rel)) {
+              throw new Error('browser.upload path escapes project root');
+            }
+            const buffer = readFileSync(resolved);
+            const mimeType = typeof p.mime_type === 'string' && p.mime_type ? p.mime_type : mimeTypeForPath(resolved);
+            await locator(ctx.page!, p.locator).setInputFiles({
+              name: basename(resolved),
+              mimeType,
+              buffer,
+            });
+            break;
           }
-          const resolved = realpathSync(resolvePath(rootDir, p.path));
-          const rel = relativePath(rootDir, resolved);
-          if (rel.startsWith('..') || isAbsolute(rel)) {
-            throw new Error('browser.upload path escapes project root');
-          }
-          const buffer = readFileSync(resolved);
-          const mimeType = typeof p.mime_type === 'string' && p.mime_type ? p.mime_type : mimeTypeForPath(resolved);
-          await locator(ctx.page!, p.locator).setInputFiles({
-            name: basename(resolved),
-            mimeType,
-            buffer,
-          });
-          break;
+          default: throw new Error('Unsupported mutation');
         }
-        default: throw new Error('Unsupported mutation');
+      } catch (error) {
+        const detail = p.op === 'browser.goto' || p.op === 'browser.upload' || p.op === 'http.request' ? '\n' + errorDetail(error) : '';
+        throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')' + detail);
       }
-    } catch (error) {
-      const detail = p.op === 'browser.goto' || p.op === 'browser.upload' || p.op === 'http.request' ? '\n' + errorDetail(error) : '';
-      throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')' + detail);
-    }
+    });
   });
 }
 
@@ -268,21 +307,24 @@ export class ScenarioValues {
 
   async remember(ctx: Context, n: Data): Promise<void> {
     await test.step(redact(n.phrase), async () => {
-      const name = n.as;
-      const failure = 'PINBALL_FAILURE: remember $' + name + ' at ' + location(n.origin);
-      if (this.values.has(name)) throw new Error(failure + ': already defined');
-      const primitive = this.bind(n.read);
-      let value: unknown;
-      try {
-        value = await read(ctx, primitive, primitive.timeout);
-      } catch (error) {
-        throw new Error(failure + ': failed to read ' + n.id + ' (' + location(n.source) + ')\n' + errorDetail(error));
-      }
-      if (typeof value !== 'string' && typeof value !== 'boolean' &&
-          !(typeof value === 'number' && Number.isFinite(value))) {
-        throw new Error(failure + ': expected a string, number or boolean');
-      }
-      this.values.set(name, value);
+      const tArgs = traceDir ? { ...currentTestArgs(), id: n.id, as: n.as, op: n.read?.op } : {};
+      await traced('step', 'step.remember', tArgs, async () => {
+        const name = n.as;
+        const failure = 'PINBALL_FAILURE: remember $' + name + ' at ' + location(n.origin);
+        if (this.values.has(name)) throw new Error(failure + ': already defined');
+        const primitive = this.bind(n.read);
+        let value: unknown;
+        try {
+          value = await read(ctx, primitive, primitive.timeout);
+        } catch (error) {
+          throw new Error(failure + ': failed to read ' + n.id + ' (' + location(n.source) + ')\n' + errorDetail(error));
+        }
+        if (typeof value !== 'string' && typeof value !== 'boolean' &&
+            !(typeof value === 'number' && Number.isFinite(value))) {
+          throw new Error(failure + ': expected a string, number or boolean');
+        }
+        this.values.set(name, value);
+      });
     });
   }
 
@@ -325,37 +367,44 @@ export async function observe(ctx: Context, n: Data): Promise<void> {
     const compare = n.compare;
     const operator = ['equals','contains','matches','greater_than'].find(k => Object.hasOwn(compare,k))!;
     let actual: unknown, expected: unknown = compare[operator], issue = '';
+    let attempts = 0;
     const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : undefined;
-    const check = async () => {
-      try {
-        const evidence = n.read ? { actual: await read(ctx,n.read,readTimeout) } :
-          Object.fromEntries(await Promise.all(Object.entries(n.reads).map(async ([k,p]) => [k,await read(ctx,p as Data,readTimeout)])));
-        if (compare.left && !Object.hasOwn(evidence,compare.left)) throw new Error('Unknown left evidence');
-        if (compare.right && !Object.hasOwn(evidence,compare.right)) throw new Error('Unknown right evidence');
-        const raw = evidence[compare.left ?? 'actual'];
-        actual = raw;
-        expected = compare.right ? normalize(evidence[compare.right],compare) : compare[operator];
-        const normalized = normalize(raw,compare);
-        issue = '';
-        switch (operator) {
-          case 'equals': return isDeepStrictEqual(normalized,expected);
-          case 'contains': return typeof normalized === 'string' && typeof expected === 'string' && normalized.includes(expected);
-          case 'matches': return typeof normalized === 'string' && new RegExp(String(expected)).test(normalized);
-          case 'greater_than': return typeof normalized === 'number' && typeof expected === 'number' && normalized > expected;
+    const tArgs = traceDir ? { ...currentTestArgs(), id: n.id, op: n.read?.op ?? 'multi', polled: Boolean(compare.timeout) } : {};
+    await traced('step', 'step.observe', tArgs, async (a) => {
+      const check = async () => {
+        attempts += 1;
+        try {
+          const evidence = n.read ? { actual: await read(ctx,n.read,readTimeout) } :
+            Object.fromEntries(await Promise.all(Object.entries(n.reads).map(async ([k,p]) => [k,await read(ctx,p as Data,readTimeout)])));
+          if (compare.left && !Object.hasOwn(evidence,compare.left)) throw new Error('Unknown left evidence');
+          if (compare.right && !Object.hasOwn(evidence,compare.right)) throw new Error('Unknown right evidence');
+          const raw = evidence[compare.left ?? 'actual'];
+          actual = raw;
+          expected = compare.right ? normalize(evidence[compare.right],compare) : compare[operator];
+          const normalized = normalize(raw,compare);
+          issue = '';
+          switch (operator) {
+            case 'equals': return isDeepStrictEqual(normalized,expected);
+            case 'contains': return typeof normalized === 'string' && typeof expected === 'string' && normalized.includes(expected);
+            case 'matches': return typeof normalized === 'string' && new RegExp(String(expected)).test(normalized);
+            case 'greater_than': return typeof normalized === 'number' && typeof expected === 'number' && normalized > expected;
+          }
+        } catch (error) {
+          issue = error instanceof Error ? redact(error.message.split('\n')[0]) : 'Unavailable evidence';
+          return false;
         }
-      } catch (error) {
-        issue = error instanceof Error ? redact(error.message.split('\n')[0]) : 'Unavailable evidence';
-        return false;
+      };
+      try {
+        if (compare.timeout) await expect.poll(check,{timeout:compare.timeout,intervals:[50,100,150,250]}).toBe(true);
+        else expect(await check()).toBe(true);
+      } catch {
+        throw new Error('PINBALL_FAILURE: ' + n.id + ' at ' + location(n.origin) + ' (' + location(n.source) + ')\n'
+          + '  Expected ' + operator + ' ' + safe(expected) + '\n  Observed ' + safe(actual)
+          + (issue ? '\n  Evidence: ' + issue : ''));
+      } finally {
+        if (traceDir) a.attempts = attempts;
       }
-    };
-    try {
-      if (compare.timeout) await expect.poll(check,{timeout:compare.timeout}).toBe(true);
-      else expect(await check()).toBe(true);
-    } catch {
-      throw new Error('PINBALL_FAILURE: ' + n.id + ' at ' + location(n.origin) + ' (' + location(n.source) + ')\n'
-        + '  Expected ' + operator + ' ' + safe(expected) + '\n  Observed ' + safe(actual)
-        + (issue ? '\n  Evidence: ' + issue : ''));
-    }
+    });
   });
 }
 
@@ -428,36 +477,101 @@ export function snapshotEntries(branches: BranchStep[], config: Data, project: D
   });
 }
 
+type CachedWorker = {
+  key: string;
+  process: ReturnType<typeof spawn>;
+  lines: AsyncIterator<string>;
+  exited: Promise<void>;
+  spawnError?: Error;
+};
+
+let cachedWorker: CachedWorker | undefined;
+let workerExitHooked = false;
+
+function disposeCachedWorker(target?: CachedWorker) {
+  const current = target ?? cachedWorker;
+  if (!current) return;
+  if (cachedWorker === current) cachedWorker = undefined;
+  try {
+    current.process.stdin?.end();
+  } catch {
+    // Already closed.
+  }
+  if (current.process.exitCode === null) {
+    current.process.kill('SIGTERM');
+  }
+}
+
+function acquireWorker(configKey: string, config: Data): { worker: CachedWorker; reused: boolean } {
+  if (!workerExitHooked) {
+    workerExitHooked = true;
+    process.once('exit', () => disposeCachedWorker());
+  }
+  if (cachedWorker && cachedWorker.key === configKey && cachedWorker.process.exitCode === null && !cachedWorker.spawnError) {
+    return { worker: cachedWorker, reused: true };
+  }
+  disposeCachedWorker();
+  const proc = spawn('python3', [config.program], { stdio: ['pipe', 'pipe', 'inherit'] });
+  proc.stdin.on('error', () => {});
+  const handle: CachedWorker = {
+    key: configKey,
+    process: proc,
+    lines: createInterface({ input: proc.stdout })[Symbol.asyncIterator](),
+    exited: new Promise<void>(resolveExit => proc.once('close', () => resolveExit())),
+  };
+  proc.on('error', (error: Error) => { handle.spawnError = error; });
+  proc.once('close', () => { if (cachedWorker === handle) cachedWorker = undefined; });
+  proc.stdin.write(configKey + '\n');
+  cachedWorker = handle;
+  return { worker: handle, reused: false };
+}
+
 export async function physicalBranches(
   branches: BranchStep[],
   leaf: (ctx: Context) => Promise<void>,
   options: { browser?: boolean; name?: string; source?: Data; cassette?: string } = {},
 ) {
   const useBrowser = options.browser !== false;
-  const config = JSON.parse(process.env.PINBALL_QEMU_CONFIG!);
+  const rawConfig = process.env.PINBALL_QEMU_CONFIG!;
+  const config = JSON.parse(rawConfig);
   const project = test.info().project;
-  const worker = spawn('python3', [config.program], { stdio: ['pipe', 'pipe', 'inherit'] });
-  worker.stdin.on('error', () => {});
-  let spawnError: Error | undefined;
-  worker.on('error', (error: Error) => { spawnError = error; });
-  const exited = new Promise<void>(resolveExit => worker.once('close', () => resolveExit()));
-  const lines = createInterface({ input: worker.stdout })[Symbol.asyncIterator]();
-  worker.stdin.write(JSON.stringify(config) + '\n');
+  const baseArgs = traceDir ? { test: options.name ?? test.info().title, project: project.name, workerIndex: test.info().workerIndex } : {};
+  const testStartUs = traceDir ? traceNowUs() : 0;
+  const testStartMs = traceDir ? performance.now() : 0;
+  const spawnStartUs = traceDir ? traceNowUs() : 0;
+  const spawnStartMs = traceDir ? performance.now() : 0;
+  const acquired = acquireWorker(rawConfig, config);
+  const workerHandle = acquired.worker;
+  if (traceDir) traceRecord('node', 'worker.spawn', spawnStartUs, (performance.now() - spawnStartMs) * 1000, { ...baseArgs, reused: acquired.reused });
+  let workerBroken = false;
   let hostBrowser: Browser | undefined;
   let cdpSession: CDPSession | undefined;
   const closeBrowser = async () => {
-    await cdpSession?.detach().catch(() => {});
-    cdpSession = undefined;
-    await hostBrowser?.close();
-    hostBrowser = undefined;
+    if (!hostBrowser && !cdpSession) return;
+    await traced('node', 'browser.close', { ...baseArgs }, async () => {
+      await cdpSession?.detach().catch(() => {});
+      cdpSession = undefined;
+      await hostBrowser?.close();
+      hostBrowser = undefined;
+    });
   };
   const request = async (command: string, data: Data = {}) => {
-    worker.stdin.write(JSON.stringify({ command, ...data }) + '\n');
-    const line = await lines.next();
-    if (line.done) throw spawnError ?? new Error('QEMU worker exited before replying');
-    const response = JSON.parse(line.value);
-    if (response.error) throw new Error(response.error);
-    return response.result;
+    try {
+      workerHandle.process.stdin!.write(JSON.stringify({ command, ...data }) + '\n');
+      const line = await workerHandle.lines.next();
+      if (line.done) {
+        workerBroken = true;
+        throw workerHandle.spawnError ?? new Error('QEMU worker exited before replying');
+      }
+      const response = JSON.parse(line.value);
+      if (response.error) throw new Error(response.error);
+      return response.result;
+    } catch (error) {
+      if (workerHandle.process.exitCode !== null || workerHandle.spawnError) {
+        workerBroken = true;
+      }
+      throw error;
+    }
   };
 
   const diagnostics = runOptions.qemuDiagnostics && runOptions.unsafeArtifacts;
@@ -475,117 +589,156 @@ export async function physicalBranches(
   };
 
   const reconnect = async (key: string | null, writableRam = false): Promise<Context> => {
-    await closeBrowser();
-    let endpoint;
-    try {
-      endpoint = await request('boot', { key, writable_ram: writableRam });
-    } catch (error) {
-      throw await startupError(key ? 'QEMU snapshot restore failed' : 'QEMU boot failed', error);
-    }
-    const deadline = Date.now() + config.timeout_seconds * 1000;
-    let error: unknown;
-    let stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
-    while (Date.now() < deadline) {
+    return traced('node', 'snapshot.restore', { ...baseArgs, fromSnapshot: key !== null, writableRam }, async (restoreArgs) => {
+      await closeBrowser();
+      let endpoint;
       try {
-        let page: Page | undefined;
-        if (useBrowser) {
-          stage = 'Chromium/CDP unavailable';
-          const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
-          if (!response.ok) throw new Error('CDP endpoint returned HTTP ' + response.status);
-          const info = await response.json();
-          if (!info.Browser?.includes(config.browser_version)) {
-            throw new Error('Chromium build does not match the configured browser version');
-          }
-          hostBrowser = await chromium.connectOverCDP(endpoint.cdp, { noDefaults: true, timeout: 5000 });
-          const contexts = hostBrowser.contexts();
-          const pages = contexts[0]?.pages() ?? [];
-          if (contexts.length !== 1 || pages.length !== 1) {
-            throw new Error('The QEMU provider requires one Chromium context with one page');
-          }
-          page = pages[0];
-          const use = project.use as Data;
-          await page.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
-          if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
-            cdpSession = await page.context().newCDPSession(page);
-            if (use.viewport) {
-              await cdpSession.send('Emulation.setDeviceMetricsOverride', {
-                width: use.viewport.width,
-                height: use.viewport.height,
-                deviceScaleFactor: use.deviceScaleFactor ?? 1,
-                mobile: Boolean(use.isMobile),
-                screenWidth: use.screen?.width ?? use.viewport.width,
-                screenHeight: use.screen?.height ?? use.viewport.height,
-              });
-            }
-            if (use.hasTouch) {
-              await cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-            }
-            if (use.userAgent) {
-              await cdpSession.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent });
-            }
-          }
-        }
-        if (config.ready_path) {
-          stage = 'Guest application readiness failed';
-          const ready = await fetch(endpoint.http + config.ready_path, { signal: AbortSignal.timeout(1000) });
-          if (!ready.ok) throw new Error('Readiness endpoint returned HTTP ' + ready.status);
-        }
-        if (endpoint.adapter) {
-          stage = 'Guest adapter readiness failed';
-          const ready = await fetch(endpoint.adapter + '/health', { signal: AbortSignal.timeout(1000) });
-          if (!ready.ok) throw new Error('Guest adapter readiness failed');
-        }
-        if (key && config.restore_path) {
-          stage = 'Guest restore validation failed';
-          if (page) {
-            const validation = await page.request.get(endpoint.http + config.restore_path, { timeout: 1000, maxRedirects: 0 });
-            try {
-              if (!validation.ok()) throw new Error('Guest rejected restored application state');
-            } finally { await validation.dispose(); }
-          } else {
-            const validation = await fetch(endpoint.http + config.restore_path, { redirect: 'manual', signal: AbortSignal.timeout(1000) });
-            if (!validation.ok) throw new Error('Guest rejected restored application state');
-          }
-        }
-        return {
-          page,
-          baseURL: 'http://127.0.0.1:' + config.app_port,
-          root: config.root,
-          httpURL: endpoint.http,
-          guestAdapter: endpoint.adapter,
-          mockControl: endpoint.mockControl,
-        };
-      } catch (cause) {
-        error = cause;
-        await closeBrowser();
-        await new Promise(resolve => setTimeout(resolve, 50));
+        endpoint = await traced('node', 'vm.boot_rpc', { ...baseArgs, fromSnapshot: key !== null, writableRam }, () =>
+          request('boot', { key, writable_ram: writableRam }));
+      } catch (error) {
+        throw await startupError(key ? 'QEMU snapshot restore failed' : 'QEMU boot failed', error);
       }
-    }
-    const exit = await request('guest-exit').catch(() => null);
-    if (typeof exit === 'number') {
-      throw await startupError('QEMU exited before guest readiness', new Error('Exit status ' + exit));
-    }
-    throw await startupError(stage, error);
+      const deadline = Date.now() + config.timeout_seconds * 1000;
+      let error: unknown;
+      let retries = 0;
+      let stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
+      while (Date.now() < deadline) {
+        try {
+          let page: Page | undefined;
+          const connectBrowser = async (): Promise<Page | undefined> => {
+            if (!useBrowser) return undefined;
+            const info = await traced('node', 'cdp.version_check', { ...baseArgs }, async () => {
+              const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
+              if (!response.ok) throw new Error('CDP endpoint returned HTTP ' + response.status);
+              return response.json();
+            });
+            if (!info.Browser?.includes(config.browser_version)) {
+              throw new Error('Chromium build does not match the configured browser version');
+            }
+            const p = await traced('node', 'cdp.connect', { ...baseArgs }, async () => {
+              hostBrowser = await chromium.connectOverCDP(endpoint.cdp, { noDefaults: true, timeout: 5000 });
+              const contexts = hostBrowser.contexts();
+              const pages = contexts[0]?.pages() ?? [];
+              if (contexts.length !== 1 || pages.length !== 1) {
+                throw new Error('The QEMU provider requires one Chromium context with one page');
+              }
+              return pages[0];
+            });
+            const use = project.use as Data;
+            await traced('node', 'cdp.emulate_device', { ...baseArgs }, async () => {
+              const mediaPromise = p.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
+              if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
+                const sessionPromise = p.context().newCDPSession(p);
+                const [, session] = await Promise.all([mediaPromise, sessionPromise]);
+                cdpSession = session;
+                const calls: Promise<unknown>[] = [];
+                if (use.viewport) {
+                  calls.push(cdpSession.send('Emulation.setDeviceMetricsOverride', {
+                    width: use.viewport.width,
+                    height: use.viewport.height,
+                    deviceScaleFactor: use.deviceScaleFactor ?? 1,
+                    mobile: Boolean(use.isMobile),
+                    screenWidth: use.screen?.width ?? use.viewport.width,
+                    screenHeight: use.screen?.height ?? use.viewport.height,
+                  }));
+                }
+                if (use.hasTouch) {
+                  calls.push(cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }));
+                }
+                if (use.userAgent) {
+                  calls.push(cdpSession.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent }));
+                }
+                await Promise.all(calls);
+              } else {
+                await mediaPromise;
+              }
+            });
+            return p;
+          };
+          const checkReady = async () => {
+            if (!config.ready_path) return;
+            await traced('node', 'guest.ready_check', { ...baseArgs, path: config.ready_path }, async () => {
+              const ready = await fetch(endpoint.http + config.ready_path, { signal: AbortSignal.timeout(1000) });
+              if (!ready.ok) throw new Error('Readiness endpoint returned HTTP ' + ready.status);
+            });
+          };
+          const checkAdapter = async () => {
+            if (!endpoint.adapter) return;
+            await traced('node', 'guest.adapter_check', { ...baseArgs }, async () => {
+              const ready = await fetch(endpoint.adapter + '/health', { signal: AbortSignal.timeout(1000) });
+              if (!ready.ok) throw new Error('Guest adapter readiness failed');
+            });
+          };
+          stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
+          page = await connectBrowser();
+          if (key === null || !useBrowser) {
+            stage = 'Guest application readiness failed';
+            await checkReady();
+          }
+          if (endpoint.adapter) {
+            stage = 'Guest adapter readiness failed';
+            await checkAdapter();
+          }
+          if (key && config.restore_path) {
+            stage = 'Guest restore validation failed';
+            await traced('node', 'guest.restore_check', { ...baseArgs, path: config.restore_path }, async () => {
+              if (page) {
+                const validation = await page.request.get(endpoint.http + config.restore_path, { timeout: 1000, maxRedirects: 0 });
+                try {
+                  if (!validation.ok()) throw new Error('Guest rejected restored application state');
+                } finally { await validation.dispose(); }
+              } else {
+                const validation = await fetch(endpoint.http + config.restore_path, { redirect: 'manual', signal: AbortSignal.timeout(1000) });
+                if (!validation.ok) throw new Error('Guest rejected restored application state');
+              }
+            });
+          }
+          if (traceDir) restoreArgs.retries = retries;
+          return {
+            page,
+            baseURL: 'http://127.0.0.1:' + config.app_port,
+            root: config.root,
+            httpURL: endpoint.http,
+            guestAdapter: endpoint.adapter,
+            mockControl: endpoint.mockControl,
+          };
+        } catch (cause) {
+          error = cause;
+          retries += 1;
+          await closeBrowser();
+          await traced('node', 'reconnect.retry_sleep', { ...baseArgs, retry: retries }, () =>
+            new Promise(resolve => setTimeout(resolve, 10)));
+        }
+      }
+      const exit = await request('guest-exit').catch(() => null);
+      if (typeof exit === 'number') {
+        throw await startupError('QEMU exited before guest readiness', new Error('Exit status ' + exit));
+      }
+      throw await startupError(stage, error);
+    });
   };
 
   const entries = snapshotEntries(branches, config, project);
   const setMockScope = async (active: Context, payload: Data) => {
     if (active.mockControl && config.mocks) {
-      await mockControl(active, '/scope', { ...payload, mode: config.mocks.mode });
+      await traced('node', 'mock.scope', { ...baseArgs, kind: payload.kind }, () =>
+        mockControl(active, '/scope', { ...payload, mode: config.mocks.mode }));
     }
   };
   const flushMockScope = async (active: Context, failure: unknown): Promise<Data | undefined> => {
     if (active.mockControl && config.mocks) {
-      try {
-        return await mockControl(active, '/flush', {});
-      } catch (error) {
-        const message = 'PINBALL_MOCK_ERROR: Failed to flush mock scope: ' + errorDetail(error);
-        if (failure instanceof Error) {
-          failure.message += '\n' + message;
-          throw failure;
+      return traced('node', 'mock.flush', { ...baseArgs }, async () => {
+        try {
+          return await mockControl(active, '/flush', {});
+        } catch (error) {
+          const message = 'PINBALL_MOCK_ERROR: Failed to flush mock scope: ' + errorDetail(error);
+          if (failure instanceof Error) {
+            failure.message += '\n' + message;
+            throw failure;
+          }
+          throw new Error(message, { cause: failure ?? error });
         }
-        throw new Error(message, { cause: failure ?? error });
-      }
+      });
     }
     return undefined;
   };
@@ -636,7 +789,8 @@ export async function physicalBranches(
     let ctx: Context | undefined;
     const invalidated = new Set<string>();
     while (true) {
-      const lookup = await request('lookup', { entries });
+      const lookup = await traced('node', 'snapshot.lookup', { ...baseArgs }, () =>
+        request('lookup', { entries }));
       if (lookup.failure) {
         test.info().annotations.push({ type: 'pinball-blocked', description: lookup.failure });
         test.skip(true, 'Blocked by failed branch ' + lookup.failure);
@@ -651,8 +805,12 @@ export async function physicalBranches(
       }
       let restart = false;
       for (let i = deepest + 1; i < branches.length; i++) {
-        const lockState = await request('lock_build', {
-          entry: { ...entries[i], invalidated: invalidated.has(entries[i].key) },
+        const lockState = await traced('node', 'snapshot.lock_build', { ...baseArgs, branch: branches[i].name }, async (a) => {
+          const res = await request('lock_build', {
+            entry: { ...entries[i], invalidated: invalidated.has(entries[i].key) },
+          });
+          if (traceDir) a.status = res.status;
+          return res;
         });
         if (lockState.status === 'failed') {
           test.info().annotations.push({ type: 'pinball-blocked', description: lockState.failure });
@@ -728,7 +886,8 @@ export async function physicalBranches(
               }
             }
             await closeBrowser();
-            await request('save', { key: entries[i].key });
+            await traced('node', 'snapshot.save', { ...baseArgs, branch: branches[i].name }, () =>
+              request('save', { key: entries[i].key }));
           });
         } catch (error) {
           await captureFailure(ctx);
@@ -779,26 +938,44 @@ export async function physicalBranches(
   } finally {
     try { await closeBrowser(); }
     finally {
-      worker.stdin.end();
-      await exited;
+      await traced('node', 'worker.dispose', { ...baseArgs }, async () => {
+        if (workerBroken || workerHandle.process.exitCode !== null) {
+          disposeCachedWorker(workerHandle);
+          await workerHandle.exited;
+        } else {
+          try {
+            await request('stop');
+          } catch {
+            disposeCachedWorker(workerHandle);
+            await workerHandle.exited;
+          }
+        }
+      });
+      if (traceDir) traceRecord('node', 'test.total', testStartUs, (performance.now() - testStartMs) * 1000, baseArgs);
     }
   }
 }
 
 export async function verify(label: string, checks: Check[]): Promise<void> {
   await test.step(redact(label), async () => {
-    const failures: string[] = [];
-    for (const check of checks) {
-      try { await check(); }
-      catch (error) { failures.push(error instanceof Error ? redact(error.message) : 'Unavailable evidence'); }
-    }
-    if (failures.length) throw new Error(failures.join('\n'));
+    const tArgs = traceDir ? { ...currentTestArgs(), label: label.slice(0, 80) } : {};
+    await traced('step', 'step.verify', tArgs, async () => {
+      const failures: string[] = [];
+      for (const check of checks) {
+        try { await check(); }
+        catch (error) { failures.push(error instanceof Error ? redact(error.message) : 'Unavailable evidence'); }
+      }
+      if (failures.length) throw new Error(failures.join('\n'));
+    });
   });
 }
 
 export async function sequence(label: string, actions: Check[]): Promise<void> {
   await test.step(redact(label), async () => {
-    for (const action of actions) await action();
+    const tArgs = traceDir ? { ...currentTestArgs(), label: label.slice(0, 80) } : {};
+    await traced('step', 'step.sequence', tArgs, async () => {
+      for (const action of actions) await action();
+    });
   });
 }
 

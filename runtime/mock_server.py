@@ -265,8 +265,16 @@ class MockServer:
         self.control_server = _QuietThreadingServer(("127.0.0.1", 0), ControlHandler)
         self.data_port = self.data_server.server_address[1]
         self.control_port = self.control_server.server_address[1]
-        self._data_thread = threading.Thread(target=self.data_server.serve_forever, daemon=True)
-        self._control_thread = threading.Thread(target=self.control_server.serve_forever, daemon=True)
+        self._data_thread = threading.Thread(
+            target=self.data_server.serve_forever,
+            kwargs={"poll_interval": 0.005},
+            daemon=True,
+        )
+        self._control_thread = threading.Thread(
+            target=self.control_server.serve_forever,
+            kwargs={"poll_interval": 0.005},
+            daemon=True,
+        )
         self._data_thread.start()
         self._control_thread.start()
 

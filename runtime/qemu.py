@@ -1,4 +1,5 @@
 """Private worker protocol for Pinball's QEMU provider (macOS HVF and Linux KVM)."""
+import atexit
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
@@ -13,6 +14,57 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+class Tracer:
+    def __init__(self):
+        trace_dir = os.environ.get("PINBALL_TRACE_DIR")
+        self.file = None
+        self.pid = os.getpid()
+        if trace_dir:
+            try:
+                Path(trace_dir).mkdir(parents=True, exist_ok=True)
+                self.file = (Path(trace_dir) / f"qemu-{self.pid}.jsonl").open("a", encoding="utf-8")
+                atexit.register(self.close)
+            except OSError:
+                self.file = None
+
+    def close(self):
+        if self.file is not None:
+            try:
+                self.file.flush()
+                self.file.close()
+            except OSError:
+                pass
+            self.file = None
+
+    @contextmanager
+    def span(self, name, cat="qemu", **args):
+        if self.file is None:
+            yield args
+            return
+        ts_us = time.time_ns() // 1000
+        start_ns = time.monotonic_ns()
+        try:
+            yield args
+        finally:
+            dur_us = (time.monotonic_ns() - start_ns) // 1000
+            try:
+                self.file.write(json.dumps({
+                    "cat": cat,
+                    "name": name,
+                    "ts_us": ts_us,
+                    "dur_us": dur_us,
+                    "pid": self.pid,
+                    "tid": 0,
+                    "args": args,
+                }) + "\n")
+                self.file.flush()
+            except OSError:
+                pass
+
+
+TRACE = Tracer()
 
 # Use CoW mmap RAM snapshots (`memory-backend-file` + `x-ignore-shared`) on macOS APFS HVF,
 # where `cp -c` is O(1) and saves drop ~16x (root) / ~44x (child) with half the sys CPU.
@@ -63,24 +115,87 @@ def digest(path):
         return result.hexdigest()
 
 
+def cached_digest(path, cache_map):
+    info = path.stat()
+    key = str(path)
+    entry = cache_map.get(key)
+    if (
+        isinstance(entry, dict)
+        and entry.get("ino") == info.st_ino
+        and entry.get("mtime_ns") == info.st_mtime_ns
+        and entry.get("size") == info.st_size
+        and isinstance(entry.get("sha256"), str)
+    ):
+        return entry["sha256"]
+    value = digest(path)
+    cache_map[key] = {
+        "ino": info.st_ino,
+        "mtime_ns": info.st_mtime_ns,
+        "size": info.st_size,
+        "sha256": value,
+    }
+    return value
+
+
+def load_fingerprint_cache(config):
+    cache_dir = config.get("cache")
+    if not cache_dir:
+        return None, {}
+    cache_file = Path(cache_dir).parent / ".fingerprint-cache.json"
+    try:
+        data = json.loads(cache_file.read_text())
+        if isinstance(data, dict):
+            return cache_file, data
+    except (OSError, ValueError):
+        pass
+    return cache_file, {}
+
+
+def save_fingerprint_cache(cache_file, cache_map):
+    if cache_file is None:
+        return
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        temp = cache_file.with_suffix(f".{os.getpid()}.tmp")
+        temp.write_text(json.dumps(cache_map))
+        temp.replace(cache_file)
+    except OSError:
+        pass
+
+
 def fingerprint(config):
     root = Path(config["root"])
     identities = {}
-    for key in ("kernel", "initrd", "disk"):
-        path = (root / config[key]).resolve(strict=True)
-        identities[key] = digest(path)
-        config[key] = str(path)
-    for item in config["fingerprint_inputs"]:
-        path = (root / item).resolve(strict=True)
-        paths = sorted(path.rglob("*")) if path.is_dir() else [path]
-        for entry in paths:
-            if entry.is_symlink():
-                raise ValueError("Fingerprint inputs must resolve to explicit regular files")
-            if entry.is_file():
-                identities[str(entry)] = digest(entry)
-    disk = json.loads(subprocess.check_output(
-        ["qemu-img", "info", "--backing-chain", "--output=json", config["disk"]], text=True
-    ))
+    fp_cache_file, fp_cache = load_fingerprint_cache(config)
+    with TRACE.span("fingerprint.base_files", cat="fingerprint") as fp_args:
+        sizes = {}
+        for key in ("kernel", "initrd", "disk"):
+            path = (root / config[key]).resolve(strict=True)
+            sizes[key] = path.stat().st_size
+            with TRACE.span(f"fingerprint.digest_{key}", cat="fingerprint", size_bytes=sizes[key]):
+                identities[key] = cached_digest(path, fp_cache)
+            config[key] = str(path)
+        fp_args["sizes"] = sizes
+    with TRACE.span("fingerprint.inputs", cat="fingerprint") as in_args:
+        file_count = 0
+        total_bytes = 0
+        for item in config["fingerprint_inputs"]:
+            path = (root / item).resolve(strict=True)
+            paths = sorted(path.rglob("*")) if path.is_dir() else [path]
+            for entry in paths:
+                if entry.is_symlink():
+                    raise ValueError("Fingerprint inputs must resolve to explicit regular files")
+                if entry.is_file():
+                    file_count += 1
+                    total_bytes += entry.stat().st_size
+                    identities[str(entry)] = cached_digest(entry, fp_cache)
+        in_args["files"] = file_count
+        in_args["bytes"] = total_bytes
+    save_fingerprint_cache(fp_cache_file, fp_cache)
+    with TRACE.span("fingerprint.qemu_img_info", cat="fingerprint"):
+        disk = json.loads(subprocess.check_output(
+            ["qemu-img", "info", "--backing-chain", "--output=json", config["disk"]], text=True
+        ))
     if len(disk) != 1 or disk[0]["format"] != "qcow2" or disk[0].get("snapshots"):
         raise ValueError("The base disk must be standalone QCOW2 without internal snapshots")
     program = Path(__file__).resolve()
@@ -88,17 +203,19 @@ def fingerprint(config):
     identities["runtime"] = digest(next(path for path in (program.with_name("index.js"), program.with_name("index.ts"))
                                         if path.is_file() and (path.suffix == ".ts" or not (program.parent / "scripts").exists())))
     host_info = host_platform()
-    if platform.system() == "Linux":
-        kvm = Path("/dev/kvm")
-        if not kvm.exists() or not os.access(kvm, os.R_OK | os.W_OK):
-            raise RuntimeError("/dev/kvm is unavailable or not readable/writable by the current user")
-        host_version = f"linux-{platform.release()}"
-    else:
-        host_version = subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip()
+    with TRACE.span("fingerprint.host_versions", cat="fingerprint"):
+        if platform.system() == "Linux":
+            kvm = Path("/dev/kvm")
+            if not kvm.exists() or not os.access(kvm, os.R_OK | os.W_OK):
+                raise RuntimeError("/dev/kvm is unavailable or not readable/writable by the current user")
+            host_version = f"linux-{platform.release()}"
+        else:
+            host_version = subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip()
+        qemu_version = subprocess.check_output([host_info["qemu_bin"], "--version"], text=True).splitlines()[0]
     config["identity"] = {
         "files": identities,
         "host": host_version,
-        "qemu": subprocess.check_output([host_info["qemu_bin"], "--version"], text=True).splitlines()[0],
+        "qemu": qemu_version,
         "provider": digest(Path(__file__)),
     }
     return config
@@ -190,41 +307,55 @@ class Machine:
                 "-object",
                 f"memory-backend-file,id=mem0,size={config['memory_mib']}M,mem-path={ram_path},share={share_mode}",
             ]
-        log = stack.enter_context(tempfile.TemporaryFile())
-        self.process = subprocess.Popen([
-            host_info["qemu_bin"], *machine_args,
-            "-m", str(config["memory_mib"]), *ram_args, "-smp", str(config["cpus"]),
-            "-display", "none", "-serial", f"file:{control_dir}/serial",
-            *(["-incoming", "defer"] if incoming else ["-S"]),
-            "-kernel", config["kernel"],
-            "-initrd", config["initrd"], "-append", config["kernel_args"],
-            "-blockdev", f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}",
-            "-device", f"{host_info['blk_device']},drive=disk",
-            "-device", f"{host_info['net_device']},netdev=net",
-            "-netdev", "user,id=net,restrict=on," + forwards,
-            "-qmp", f"unix:{qmp},server=on,wait=off",
-        ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-        stack.callback(self.close)
-        stream = stack.enter_context(socket.socket(socket.AF_UNIX))
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                stream.connect(str(qmp))
-                break
-            except (ConnectionRefusedError, FileNotFoundError):
-                if self.process.poll() is not None:
-                    log.seek(0)
-                    raise RuntimeError(log.read().decode(errors="replace")[-1500:])
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("QEMU control socket timed out")
-                time.sleep(.025)
-        stream.settimeout(60)
-        self.control = stack.enter_context(stream.makefile("rwb"))
-        json.loads(self.control.readline())
-        self.qmp("qmp_capabilities")
+        with TRACE.span("qemu.process_start", incoming=incoming, shared_ram=self.use_shared_ram) as start_args:
+            log = stack.enter_context(tempfile.TemporaryFile())
+            self.process = subprocess.Popen([
+                host_info["qemu_bin"], *machine_args,
+                "-m", str(config["memory_mib"]), *ram_args, "-smp", str(config["cpus"]),
+                "-display", "none", "-serial", f"file:{control_dir}/serial",
+                *(["-incoming", "defer"] if incoming else ["-S"]),
+                "-kernel", config["kernel"],
+                "-initrd", config["initrd"], "-append", config["kernel_args"],
+                "-blockdev", f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}",
+                "-device", f"{host_info['blk_device']},drive=disk",
+                "-device", f"{host_info['net_device']},netdev=net",
+                "-netdev", "user,id=net,restrict=on," + forwards,
+                "-qmp", f"unix:{qmp},server=on,wait=off",
+            ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            stack.callback(self.close)
+            stream = stack.enter_context(socket.socket(socket.AF_UNIX))
+            deadline = time.monotonic() + 10
+            polls = 0
+            poll_delay = 0.002
+            while True:
+                polls += 1
+                try:
+                    stream.connect(str(qmp))
+                    break
+                except (ConnectionRefusedError, FileNotFoundError):
+                    if self.process.poll() is not None:
+                        log.seek(0)
+                        raise RuntimeError(log.read().decode(errors="replace")[-1500:])
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("QEMU control socket timed out")
+                    time.sleep(poll_delay)
+                    poll_delay = min(0.01, poll_delay * 1.5)
+            start_args["polls"] = polls
+            stream.settimeout(60)
+            self.raw_socket = stream
+            self.control = stack.enter_context(stream.makefile("rwb"))
+            json.loads(self.control.readline())
+            self.qmp("qmp_capabilities")
 
-    def close(self):
+    def close(self, fast=False):
         if self.process.poll() is None:
+            if fast:
+                self.process.kill()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                return
             self.process.terminate()
             try:
                 self.process.wait(timeout=5)
@@ -244,14 +375,48 @@ class Machine:
 
     def wait_migration(self, action):
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
+        if action == "load" and getattr(self, "raw_socket", None) is not None:
             info = self.qmp("query-migrate")
             status = info.get("status")
             if status == "completed":
+                info["_pinball_polls"] = 1
                 return info
             if status in ("failed", "cancelled"):
                 raise RuntimeError(f"QEMU snapshot {action} {status}: {info}")
-            time.sleep(.025)
+            events = 0
+            try:
+                while time.monotonic() < deadline:
+                    remaining = max(0.05, deadline - time.monotonic())
+                    self.raw_socket.settimeout(remaining)
+                    raw = self.control.readline()
+                    if not raw:
+                        raise RuntimeError(f"QMP closed during snapshot {action}")
+                    events += 1
+                    msg = json.loads(raw)
+                    if msg.get("event") == "MIGRATION":
+                        ev_status = msg.get("data", {}).get("status")
+                        if ev_status == "completed":
+                            return {"status": "completed", "_pinball_polls": events}
+                        if ev_status in ("failed", "cancelled"):
+                            raise RuntimeError(f"QEMU snapshot {action} {ev_status}: {msg}")
+            except socket.timeout:
+                pass
+            finally:
+                try:
+                    self.raw_socket.settimeout(60)
+                except OSError:
+                    pass
+        polls = 0
+        while time.monotonic() < deadline:
+            polls += 1
+            info = self.qmp("query-migrate")
+            status = info.get("status")
+            if status == "completed":
+                info["_pinball_polls"] = polls
+                return info
+            if status in ("failed", "cancelled"):
+                raise RuntimeError(f"QEMU snapshot {action} {status}: {info}")
+            time.sleep(.005)
         raise TimeoutError(f"QEMU snapshot {action} timed out")
 
     def save_state(self, path):
@@ -292,25 +457,27 @@ class Machine:
         self.wait_migration("save")
 
     def load_state(self, path):
-        if self.use_shared_ram:
-            self.qmp(
-                "migrate-set-capabilities",
-                capabilities=[{"capability": "x-ignore-shared", "state": True}],
-            )
-        if USE_ZSTD_VMSTATE and ZSTD_BIN and not self.use_shared_ram:
-            self.qmp("migrate-incoming", channels=[{
-                "channel-type": "main",
-                "addr": {
-                    "transport": "exec",
-                    "args": [ZSTD_BIN, "-d", "-q", "-c", str(path)],
-                },
-            }])
-        else:
-            self.qmp("migrate-incoming", channels=[{
-                "channel-type": "main",
-                "addr": {"transport": "file", "filename": str(path), "offset": 0},
-            }])
-        self.wait_migration("load")
+        vmstate_bytes = Path(path).stat().st_size if Path(path).is_file() else None
+        with TRACE.span("qemu.load_state", vmstate_bytes=vmstate_bytes, shared_ram=self.use_shared_ram) as args:
+            caps = [{"capability": "events", "state": True}]
+            if self.use_shared_ram:
+                caps.append({"capability": "x-ignore-shared", "state": True})
+            self.qmp("migrate-set-capabilities", capabilities=caps)
+            if USE_ZSTD_VMSTATE and ZSTD_BIN and not self.use_shared_ram:
+                self.qmp("migrate-incoming", channels=[{
+                    "channel-type": "main",
+                    "addr": {
+                        "transport": "exec",
+                        "args": [ZSTD_BIN, "-d", "-q", "-c", str(path)],
+                    },
+                }])
+            else:
+                self.qmp("migrate-incoming", channels=[{
+                    "channel-type": "main",
+                    "addr": {"transport": "file", "filename": str(path), "offset": 0},
+                }])
+            info = self.wait_migration("load")
+            args["polls"] = info.get("_pinball_polls") if isinstance(info, dict) else None
 
     def shutdown(self):
         if self.process.poll() is None:
@@ -394,10 +561,14 @@ class Worker:
         if shutil.disk_usage(self.cache).free < self.config["minimum_free_gib"] * 1024**3:
             raise RuntimeError("QEMU cache volume is below the configured free-space reserve")
 
-    def stop(self):
+    def stop(self, release_slot=False):
         if self.guest:
-            self.guest.close()
-            self.guest = None
+            with TRACE.span("qemu.guest_dispose", booted_key=self.booted_key):
+                if getattr(self, "machine", None) is not None and not self.writable_ram:
+                    self.machine.close(fast=True)
+                self.guest.close()
+                self.guest = None
+                self.machine = None
         if self.active_lock is not None:
             try:
                 if not self.active_lock.closed:
@@ -406,6 +577,16 @@ class Worker:
             except (OSError, ValueError):
                 pass
             self.active_lock = None
+        if release_slot and self.slot is not None:
+            try:
+                if not self.slot.closed:
+                    fcntl.flock(self.slot, fcntl.LOCK_UN)
+                    self.slot.close()
+            except (OSError, ValueError):
+                pass
+            self.slot = None
+        if release_slot and getattr(self, "mock_server", None) is not None:
+            self.mock_server.set_scope({})
         self.booted_key = None
         self.ram_path = None
         self.writable_ram = False
@@ -561,22 +742,29 @@ class Worker:
         return Path(self.run_id) / f"failed-{key}"
 
     def verification_path(self, key):
+        cache_dir = getattr(self, "cache", None)
+        if cache_dir is not None:
+            verified_dir = Path(cache_dir) / ".verified"
+            verified_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return verified_dir / f"{key}.json"
         return Path(self.run_id) / f"verified-{key}"
 
     def vmstate_fingerprint(self, path):
         info = path.stat()
         return {"ino": info.st_ino, "mtime_ns": info.st_mtime_ns, "size": info.st_size}
 
-    def mark_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None):
+    def mark_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None, disk=None, expected_disk=None):
         marker = self.verification_path(key)
         temp = marker.with_suffix(f".{os.getpid()}.tmp")
         payload = {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
         if ram is not None:
             payload["ram"] = {"sha256": expected_ram, **self.vmstate_fingerprint(ram)}
+        if disk is not None:
+            payload["disk"] = {"sha256": expected_disk, **self.vmstate_fingerprint(disk)}
         temp.write_text(json.dumps(payload))
         temp.replace(marker)
 
-    def is_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None):
+    def is_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None, disk=None, expected_disk=None):
         try:
             recorded = json.loads(self.verification_path(key).read_text())
         except (OSError, ValueError):
@@ -584,6 +772,8 @@ class Worker:
         expected = {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
         if ram is not None:
             expected["ram"] = {"sha256": expected_ram, **self.vmstate_fingerprint(ram)}
+        if disk is not None:
+            expected["disk"] = {"sha256": expected_disk, **self.vmstate_fingerprint(disk)}
         return recorded == expected
 
     def reserve_slot(self):
@@ -591,17 +781,22 @@ class Worker:
             return
         slot_root = Path(self.config["cache"])
         deadline = time.monotonic() + self.config["timeout_seconds"]
-        while time.monotonic() < deadline:
-            for slot in range(self.config["max_concurrent"]):
-                handle = (slot_root / f"slot-{slot}.lock").open("a")
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    handle.close()
-                else:
-                    self.slot = self.stack.enter_context(handle)
-                    return
-            time.sleep(.05)
+        with TRACE.span("qemu.reserve_slot", max_concurrent=self.config["max_concurrent"]) as args:
+            waits = 0
+            while time.monotonic() < deadline:
+                for slot in range(self.config["max_concurrent"]):
+                    handle = (slot_root / f"slot-{slot}.lock").open("a")
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        handle.close()
+                    else:
+                        self.slot = handle
+                        args["slot"] = slot
+                        args["waits"] = waits
+                        return
+                waits += 1
+                time.sleep(.01)
         raise TimeoutError("Waiting for a QEMU guest slot timed out")
 
     def serial_tail(self):
@@ -637,45 +832,113 @@ class Worker:
                 backing = artifact / "disk.qcow2"
                 vmstate = artifact / "vmstate.bin"
                 metadata = json.loads((artifact / "metadata.json").read_text())
+                expected_disk = metadata.get("sha256")
                 expected_vmstate = metadata.get("vmstate_sha256")
-                if USE_MMAP_RAM:
-                    artifact_ram = artifact / "ram.bin"
-                    expected_ram = metadata.get("ram_sha256")
-                    if (
-                        metadata.get("key") != key
-                        or metadata.get("format") != SNAPSHOT_FORMAT
-                        or metadata.get("sha256") != digest(backing)
-                        or not vmstate.is_file()
-                        or not artifact_ram.is_file()
-                        or not expected_vmstate
-                        or not expected_ram
-                    ):
-                        raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                    if not self.is_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram):
-                        if expected_vmstate != digest(vmstate) or expected_ram != digest(artifact_ram):
+                with TRACE.span("qemu.integrity_check", key=key[:12], branch=metadata.get("name")) as ic_args:
+                    if USE_MMAP_RAM:
+                        artifact_ram = artifact / "ram.bin"
+                        expected_ram = metadata.get("ram_sha256")
+                        if (
+                            metadata.get("key") != key
+                            or metadata.get("format") != SNAPSHOT_FORMAT
+                            or not backing.is_file()
+                            or not vmstate.is_file()
+                            or not artifact_ram.is_file()
+                            or not expected_disk
+                            or not expected_vmstate
+                            or not expected_ram
+                        ):
                             raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                        self.mark_verified(key, vmstate, expected_vmstate, artifact_ram, expected_ram)
+                        with TRACE.span("qemu.verified_check") as vc_args:
+                            already_verified = self.is_verified(
+                                key, vmstate, expected_vmstate, artifact_ram, expected_ram, backing, expected_disk
+                            )
+                            vc_args["hit"] = already_verified
+                        ic_args["verified_hit"] = already_verified
+                        if not already_verified:
+                            with (self.cache / f"{key}.verify.lock").open("a") as vlock:
+                                fcntl.flock(vlock, fcntl.LOCK_EX)
+                                already_verified = self.is_verified(
+                                    key, vmstate, expected_vmstate, artifact_ram, expected_ram, backing, expected_disk
+                                )
+                                ic_args["verified_hit_after_lock"] = already_verified
+                                if not already_verified:
+                                    with TRACE.span("qemu.digest_disk", size_bytes=backing.stat().st_size):
+                                        disk_digest = digest(backing)
+                                    with TRACE.span("qemu.digest_vmstate", size_bytes=vmstate.stat().st_size):
+                                        vmstate_digest = digest(vmstate)
+                                    with TRACE.span("qemu.digest_ram", size_bytes=artifact_ram.stat().st_size):
+                                        ram_digest = digest(artifact_ram)
+                                    if (
+                                        expected_disk != disk_digest
+                                        or expected_vmstate != vmstate_digest
+                                        or expected_ram != ram_digest
+                                    ):
+                                        raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                                    self.mark_verified(
+                                        key, vmstate, expected_vmstate, artifact_ram, expected_ram, backing, expected_disk
+                                    )
+                    else:
+                        if (
+                            metadata.get("key") != key
+                            or metadata.get("format") != SNAPSHOT_FORMAT
+                            or not backing.is_file()
+                            or not vmstate.is_file()
+                            or not expected_disk
+                            or not expected_vmstate
+                        ):
+                            raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                        with TRACE.span("qemu.verified_check") as vc_args:
+                            already_verified = self.is_verified(
+                                key, vmstate, expected_vmstate, disk=backing, expected_disk=expected_disk
+                            )
+                            vc_args["hit"] = already_verified
+                        ic_args["verified_hit"] = already_verified
+                        if not already_verified:
+                            with (self.cache / f"{key}.verify.lock").open("a") as vlock:
+                                fcntl.flock(vlock, fcntl.LOCK_EX)
+                                already_verified = self.is_verified(
+                                    key, vmstate, expected_vmstate, disk=backing, expected_disk=expected_disk
+                                )
+                                ic_args["verified_hit_after_lock"] = already_verified
+                                if not already_verified:
+                                    with TRACE.span("qemu.digest_disk", size_bytes=backing.stat().st_size):
+                                        disk_digest = digest(backing)
+                                    with TRACE.span("qemu.digest_vmstate", size_bytes=vmstate.stat().st_size):
+                                        vmstate_digest = digest(vmstate)
+                                    if expected_disk != disk_digest or expected_vmstate != vmstate_digest:
+                                        raise RuntimeError(f"Snapshot {key} failed its integrity check")
+                                    self.mark_verified(
+                                        key, vmstate, expected_vmstate, disk=backing, expected_disk=expected_disk
+                                    )
+                if USE_MMAP_RAM:
                     if writable_ram:
                         ram_path = guest_dir / "ram.bin"
-                        clone_file(artifact_ram, ram_path)
+                        with TRACE.span("qemu.clone_ram", size_bytes=artifact_ram.stat().st_size):
+                            clone_file(artifact_ram, ram_path)
                         ram_share = True
                     else:
                         ram_path = artifact_ram
                         ram_share = False
-                else:
-                    if (
-                        metadata.get("key") != key
-                        or metadata.get("format") != SNAPSHOT_FORMAT
-                        or metadata.get("sha256") != digest(backing)
-                        or not vmstate.is_file()
-                        or not expected_vmstate
-                    ):
-                        raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                    if not self.is_verified(key, vmstate, expected_vmstate):
-                        if expected_vmstate != digest(vmstate):
-                            raise RuntimeError(f"Snapshot {key} failed its integrity check")
-                        self.mark_verified(key, vmstate, expected_vmstate)
-            create_overlay(backing, image)
+            with TRACE.span("qemu.create_overlay", from_snapshot=(key is not None)):
+                cloned = False
+                if key is not None and platform.system() == "Darwin":
+                    template = self.cache / key / "overlay-template.qcow2"
+                    if not template.is_file():
+                        try:
+                            temp_tmpl = template.with_suffix(f".{os.getpid()}.tmp")
+                            create_overlay(backing, temp_tmpl)
+                            temp_tmpl.replace(template)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                    if template.is_file():
+                        try:
+                            clone_file(template, image)
+                            cloned = image.is_file()
+                        except (OSError, subprocess.SubprocessError):
+                            cloned = False
+                if not cloned:
+                    create_overlay(backing, image)
             control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
             self.serial_path = control_dir / "serial"
             mock_data_port = self.mock_server.data_port if self.mock_server else None
@@ -691,7 +954,8 @@ class Worker:
             )
             if vmstate is not None:
                 self.machine.load_state(vmstate)
-            self.machine.qmp("cont")
+            with TRACE.span("qemu.cont"):
+                self.machine.qmp("cont")
         except BaseException:
             self.failed_serial = self.serial_tail()
             self.serial_path = None
@@ -749,10 +1013,13 @@ class Worker:
                 pending = staging / "artifact"
                 pending.mkdir()
                 vmstate = pending / "vmstate.bin"
-                self.machine.save_state(vmstate)
-                self.machine.shutdown()
+                with TRACE.span("qemu.save_state", branch=metadata.get("name")):
+                    self.machine.save_state(vmstate)
+                with TRACE.span("qemu.shutdown", branch=metadata.get("name")):
+                    self.machine.shutdown()
                 if self.loaded_snapshot:
-                    rebase_overlay(self.image, self.config["disk"])
+                    with TRACE.span("qemu.rebase_overlay", branch=metadata.get("name")):
+                        rebase_overlay(self.image, self.config["disk"])
                 disk = pending / "disk.qcow2"
                 self.image.rename(disk)
                 ram = None
@@ -760,10 +1027,12 @@ class Worker:
                     ram = pending / "ram.bin"
                     self.ram_path.rename(ram)
                 self.stop()
-                metadata["sha256"] = digest(disk)
-                metadata["vmstate_sha256"] = digest(vmstate)
+                with TRACE.span("qemu.save_digest", branch=metadata.get("name")):
+                    metadata["sha256"] = digest(disk)
+                    metadata["vmstate_sha256"] = digest(vmstate)
+                    if ram is not None:
+                        metadata["ram_sha256"] = digest(ram)
                 if ram is not None:
-                    metadata["ram_sha256"] = digest(ram)
                     metadata["allocated_bytes"] = (
                         disk.stat().st_blocks * 512
                         + vmstate.stat().st_blocks * 512
@@ -776,19 +1045,28 @@ class Worker:
                     )
                     metadata["vm_state_bytes"] = vmstate.stat().st_size
                 # Serialize quota checks and publication across independent branches.
-                with (self.cache / "quota.lock").open("a") as quota:
-                    fcntl.flock(quota, fcntl.LOCK_EX)
-                    self.publish(artifact, pending, metadata)
-                    if ram is not None:
-                        self.mark_verified(
-                            key,
-                            artifact / "vmstate.bin",
-                            metadata["vmstate_sha256"],
-                            artifact / "ram.bin",
-                            metadata["ram_sha256"],
-                        )
-                    else:
-                        self.mark_verified(key, artifact / "vmstate.bin", metadata["vmstate_sha256"])
+                with TRACE.span("qemu.fsync_publish", branch=metadata.get("name")):
+                    with (self.cache / "quota.lock").open("a") as quota:
+                        fcntl.flock(quota, fcntl.LOCK_EX)
+                        self.publish(artifact, pending, metadata)
+                        if ram is not None:
+                            self.mark_verified(
+                                key,
+                                artifact / "vmstate.bin",
+                                metadata["vmstate_sha256"],
+                                artifact / "ram.bin",
+                                metadata["ram_sha256"],
+                                artifact / "disk.qcow2",
+                                metadata["sha256"],
+                            )
+                        else:
+                            self.mark_verified(
+                                key,
+                                artifact / "vmstate.bin",
+                                metadata["vmstate_sha256"],
+                                disk=artifact / "disk.qcow2",
+                                expected_disk=metadata["sha256"],
+                            )
                 self.acquire_lock(key, metadata["name"], exclusive=False)
         finally:
             self.stop()
@@ -959,6 +1237,12 @@ def manage(config, operation, name):
             if item.is_dir():
                 shutil.rmtree(item)
                 removed.append(key)
+            verified_marker = cache / ".verified" / f"{key}.json"
+            if verified_marker.is_file():
+                try:
+                    verified_marker.unlink()
+                except OSError:
+                    pass
     orphaned = prune_abandoned(cache) if operation == "prune" else []
     return {"removed": removed, "active": active, "abandoned_removed": orphaned}
 
@@ -971,18 +1255,22 @@ def main(config):
         print(json.dumps(manage(config, sys.argv[2], sys.argv[3]), sort_keys=True))
         return
     with ExitStack() as stack:
-        worker = Worker(stack, config)
+        with TRACE.span("qemu.worker_init"):
+            worker = Worker(stack, config)
         stack.callback(worker.unlock)
-        stack.callback(worker.stop)
+        stack.callback(lambda: worker.stop(release_slot=True))
         for line in sys.stdin:
             try:
                 message = json.loads(line)
                 command = message["command"]
                 result = None
                 if command == "lookup":
-                    result = worker.lookup(message["entries"])
+                    with TRACE.span("qemu.lookup", count=len(message["entries"])):
+                        result = worker.lookup(message["entries"])
                 elif command == "lock_build":
-                    result = worker.lock_build(message["entry"])
+                    with TRACE.span("qemu.lock_build", branch=message["entry"].get("name")) as args:
+                        result = worker.lock_build(message["entry"])
+                        args["status"] = result.get("status")
                 elif command == "estimate":
                     result = worker.estimate(message["key"])
                 elif command == "boot":
@@ -997,6 +1285,11 @@ def main(config):
                     worker.failure_path(message["key"]).write_text(message["name"])
                 elif command == "unlock":
                     worker.unlock()
+                elif command == "stop":
+                    worker.unlock()
+                    worker.stop(release_slot=True)
+                    if worker.mock_server is not None:
+                        worker.mock_server.set_scope({})
                 else:
                     raise ValueError("Unknown QEMU worker command")
                 print(json.dumps({"result": result}), flush=True)

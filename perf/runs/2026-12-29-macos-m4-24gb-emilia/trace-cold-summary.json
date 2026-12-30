@@ -1,0 +1,1002 @@
+{
+  "trace_dir": "/tmp/pb-trace-cold",
+  "event_count": 7506,
+  "wall_clock_ms": 134186.42,
+  "wall_clock_s": 134.186,
+  "playwright_startup_ms": 1455.28,
+  "playwright_teardown_ms": 60.76,
+  "test_count": 95,
+  "max_active_concurrency": 5,
+  "avg_active_concurrency": 2.98,
+  "worker_stats": {
+    "0": {
+      "tests": 20,
+      "busy_ms": 69420.21,
+      "idle_ms": 62202.72,
+      "utilization_pct": 52.7
+    },
+    "1": {
+      "tests": 19,
+      "busy_ms": 72769.77,
+      "idle_ms": 58853.16,
+      "utilization_pct": 55.3
+    },
+    "2": {
+      "tests": 17,
+      "busy_ms": 69434.88,
+      "idle_ms": 62188.06,
+      "utilization_pct": 52.8
+    },
+    "3": {
+      "tests": 14,
+      "busy_ms": 61383.4,
+      "idle_ms": 70239.54,
+      "utilization_pct": 46.6
+    },
+    "4": {
+      "tests": 13,
+      "busy_ms": 60391.22,
+      "idle_ms": 71231.71,
+      "utilization_pct": 45.9
+    },
+    "5": {
+      "tests": 12,
+      "busy_ms": 56694.22,
+      "idle_ms": 74928.71,
+      "utilization_pct": 43.1
+    }
+  },
+  "spans": {
+    "test.total": {
+      "count": 95,
+      "total_ms": 390093.71,
+      "min_ms": 838.92,
+      "mean_ms": 4106.25,
+      "median_ms": 3198.32,
+      "p95_ms": 11951.09,
+      "max_ms": 15927.61
+    },
+    "step.verify": {
+      "count": 628,
+      "total_ms": 140920.76,
+      "min_ms": 1.29,
+      "mean_ms": 224.4,
+      "median_ms": 72.79,
+      "p95_ms": 511.64,
+      "max_ms": 4002.36
+    },
+    "cli.playwright_exec": {
+      "count": 1,
+      "total_ms": 133138.98,
+      "min_ms": 133138.98,
+      "mean_ms": 133138.98,
+      "median_ms": 133138.98,
+      "p95_ms": 133138.98,
+      "max_ms": 133138.98
+    },
+    "step.observe": {
+      "count": 2303,
+      "total_ms": 126017.58,
+      "min_ms": 0.37,
+      "mean_ms": 54.72,
+      "median_ms": 2.45,
+      "p95_ms": 104.66,
+      "max_ms": 3897.31
+    },
+    "step.sequence": {
+      "count": 1012,
+      "total_ms": 123139.06,
+      "min_ms": 0.9,
+      "mean_ms": 121.68,
+      "median_ms": 80.02,
+      "p95_ms": 459.05,
+      "max_ms": 1022.64
+    },
+    "snapshot.lookup": {
+      "count": 95,
+      "total_ms": 76200.09,
+      "min_ms": 51.45,
+      "mean_ms": 802.11,
+      "median_ms": 58.77,
+      "p95_ms": 4973.07,
+      "max_ms": 9066.78
+    },
+    "qemu.lookup": {
+      "count": 95,
+      "total_ms": 70714.89,
+      "min_ms": 0.14,
+      "mean_ms": 744.37,
+      "median_ms": 0.3,
+      "p95_ms": 4919.55,
+      "max_ms": 9016.26
+    },
+    "snapshot.restore": {
+      "count": 113,
+      "total_ms": 61272.11,
+      "min_ms": 185.17,
+      "mean_ms": 542.23,
+      "median_ms": 252.79,
+      "p95_ms": 1596.72,
+      "max_ms": 3521.21
+    },
+    "worker.dispose": {
+      "count": 95,
+      "total_ms": 47647.9,
+      "min_ms": 475.64,
+      "mean_ms": 501.56,
+      "median_ms": 501.01,
+      "p95_ms": 515.4,
+      "max_ms": 528.96
+    },
+    "step.mutate": {
+      "count": 466,
+      "total_ms": 38535.88,
+      "min_ms": 0.52,
+      "mean_ms": 82.7,
+      "median_ms": 57.4,
+      "p95_ms": 300.95,
+      "max_ms": 751.59
+    },
+    "snapshot.save": {
+      "count": 18,
+      "total_ms": 27217.87,
+      "min_ms": 1252.16,
+      "mean_ms": 1512.1,
+      "median_ms": 1532.52,
+      "p95_ms": 1752.95,
+      "max_ms": 1815.73
+    },
+    "qemu.save_digest": {
+      "count": 18,
+      "total_ms": 18843.74,
+      "min_ms": 777.21,
+      "mean_ms": 1046.87,
+      "median_ms": 991.82,
+      "p95_ms": 1292.81,
+      "max_ms": 1330.7
+    },
+    "vm.boot_rpc": {
+      "count": 113,
+      "total_ms": 16730.94,
+      "min_ms": 81.39,
+      "mean_ms": 148.06,
+      "median_ms": 147.64,
+      "p95_ms": 178.21,
+      "max_ms": 228.27
+    },
+    "guest.ready_check": {
+      "count": 167,
+      "total_ms": 14636.26,
+      "min_ms": 0.44,
+      "mean_ms": 87.64,
+      "median_ms": 23.83,
+      "p95_ms": 455.48,
+      "max_ms": 1000.74
+    },
+    "cdp.version_check": {
+      "count": 169,
+      "total_ms": 12180.51,
+      "min_ms": 0.6,
+      "mean_ms": 72.07,
+      "median_ms": 6.18,
+      "p95_ms": 420.64,
+      "max_ms": 1004.92
+    },
+    "snapshot.lock_build": {
+      "count": 20,
+      "total_ms": 10146.39,
+      "min_ms": 0.14,
+      "mean_ms": 507.32,
+      "median_ms": 0.2,
+      "p95_ms": 4638.29,
+      "max_ms": 5552.73
+    },
+    "qemu.lock_build": {
+      "count": 20,
+      "total_ms": 10143.18,
+      "min_ms": 0.06,
+      "mean_ms": 507.16,
+      "median_ms": 0.08,
+      "p95_ms": 4637.96,
+      "max_ms": 5551.8
+    },
+    "cdp.connect": {
+      "count": 167,
+      "total_ms": 9610.12,
+      "min_ms": 5.57,
+      "mean_ms": 57.55,
+      "median_ms": 21.15,
+      "p95_ms": 287.58,
+      "max_ms": 668.14
+    },
+    "qemu.process_start": {
+      "count": 113,
+      "total_ms": 8249.6,
+      "min_ms": 61.65,
+      "mean_ms": 73.01,
+      "median_ms": 70.73,
+      "p95_ms": 89.08,
+      "max_ms": 98.77
+    },
+    "qemu.shutdown": {
+      "count": 18,
+      "total_ms": 7127.64,
+      "min_ms": 227.08,
+      "mean_ms": 395.98,
+      "median_ms": 336.38,
+      "p95_ms": 840.37,
+      "max_ms": 1001.59
+    },
+    "cdp.emulate_device": {
+      "count": 167,
+      "total_ms": 4908.92,
+      "min_ms": 5.46,
+      "mean_ms": 29.39,
+      "median_ms": 16.57,
+      "p95_ms": 99.03,
+      "max_ms": 326.81
+    },
+    "qemu.load_state": {
+      "count": 111,
+      "total_ms": 4668.82,
+      "min_ms": 36.36,
+      "mean_ms": 42.06,
+      "median_ms": 41.48,
+      "p95_ms": 50.47,
+      "max_ms": 70.47
+    },
+    "reconnect.retry_sleep": {
+      "count": 56,
+      "total_ms": 2851.69,
+      "min_ms": 49.78,
+      "mean_ms": 50.92,
+      "median_ms": 51.07,
+      "p95_ms": 51.68,
+      "max_ms": 51.84
+    },
+    "qemu.integrity_check": {
+      "count": 111,
+      "total_ms": 1974.84,
+      "min_ms": 6.45,
+      "mean_ms": 17.79,
+      "median_ms": 21.67,
+      "p95_ms": 26.41,
+      "max_ms": 84.69
+    },
+    "qemu.digest_disk": {
+      "count": 111,
+      "total_ms": 1943.12,
+      "min_ms": 6.3,
+      "mean_ms": 17.51,
+      "median_ms": 21.48,
+      "p95_ms": 25.99,
+      "max_ms": 83.06
+    },
+    "qemu.worker_init": {
+      "count": 95,
+      "total_ms": 1685.47,
+      "min_ms": 15.0,
+      "mean_ms": 17.74,
+      "median_ms": 17.14,
+      "p95_ms": 20.87,
+      "max_ms": 24.21
+    },
+    "qemu.create_overlay": {
+      "count": 113,
+      "total_ms": 1513.43,
+      "min_ms": 11.3,
+      "mean_ms": 13.39,
+      "median_ms": 13.15,
+      "p95_ms": 16.18,
+      "max_ms": 26.18
+    },
+    "browser.close": {
+      "count": 167,
+      "total_ms": 971.67,
+      "min_ms": 1.78,
+      "mean_ms": 5.82,
+      "median_ms": 5.09,
+      "p95_ms": 10.6,
+      "max_ms": 45.3
+    },
+    "cli.qemu_config_and_fingerprint": {
+      "count": 1,
+      "total_ms": 960.6,
+      "min_ms": 960.6,
+      "mean_ms": 960.6,
+      "median_ms": 960.6,
+      "p95_ms": 960.6,
+      "max_ms": 960.6
+    },
+    "cli.qemu_tool_fingerprint": {
+      "count": 1,
+      "total_ms": 959.14,
+      "min_ms": 959.14,
+      "mean_ms": 959.14,
+      "median_ms": 959.14,
+      "p95_ms": 959.14,
+      "max_ms": 959.14
+    },
+    "qemu.guest_dispose": {
+      "count": 113,
+      "total_ms": 826.66,
+      "min_ms": 0.37,
+      "mean_ms": 7.32,
+      "median_ms": 9.14,
+      "p95_ms": 10.09,
+      "max_ms": 21.18
+    },
+    "fingerprint.base_files": {
+      "count": 1,
+      "total_ms": 816.17,
+      "min_ms": 816.17,
+      "mean_ms": 816.17,
+      "median_ms": 816.17,
+      "p95_ms": 816.17,
+      "max_ms": 816.17
+    },
+    "fingerprint.digest_disk": {
+      "count": 1,
+      "total_ms": 807.94,
+      "min_ms": 807.94,
+      "mean_ms": 807.94,
+      "median_ms": 807.94,
+      "p95_ms": 807.94,
+      "max_ms": 807.94
+    },
+    "qemu.save_state": {
+      "count": 18,
+      "total_ms": 611.65,
+      "min_ms": 30.12,
+      "mean_ms": 33.98,
+      "median_ms": 32.93,
+      "p95_ms": 38.33,
+      "max_ms": 58.36
+    },
+    "qemu.rebase_overlay": {
+      "count": 16,
+      "total_ms": 579.17,
+      "min_ms": 20.13,
+      "mean_ms": 36.2,
+      "median_ms": 26.3,
+      "p95_ms": 69.45,
+      "max_ms": 92.44
+    },
+    "mock.scope": {
+      "count": 113,
+      "total_ms": 193.97,
+      "min_ms": 1.05,
+      "mean_ms": 1.72,
+      "median_ms": 1.44,
+      "p95_ms": 3.06,
+      "max_ms": 5.61
+    },
+    "step.remember": {
+      "count": 15,
+      "total_ms": 185.83,
+      "min_ms": 1.44,
+      "mean_ms": 12.39,
+      "median_ms": 2.2,
+      "p95_ms": 65.34,
+      "max_ms": 65.52
+    },
+    "mock.flush": {
+      "count": 113,
+      "total_ms": 137.94,
+      "min_ms": 0.6,
+      "mean_ms": 1.22,
+      "median_ms": 1.16,
+      "p95_ms": 1.75,
+      "max_ms": 3.95
+    },
+    "qemu.clone_ram": {
+      "count": 16,
+      "total_ms": 129.58,
+      "min_ms": 3.04,
+      "mean_ms": 8.1,
+      "median_ms": 6.4,
+      "p95_ms": 14.9,
+      "max_ms": 15.13
+    },
+    "worker.spawn": {
+      "count": 95,
+      "total_ms": 125.83,
+      "min_ms": 0.91,
+      "mean_ms": 1.32,
+      "median_ms": 1.15,
+      "p95_ms": 2.18,
+      "max_ms": 2.94
+    },
+    "qemu.cont": {
+      "count": 113,
+      "total_ms": 57.2,
+      "min_ms": 0.14,
+      "mean_ms": 0.51,
+      "median_ms": 0.45,
+      "p95_ms": 0.94,
+      "max_ms": 1.27
+    },
+    "fingerprint.inputs": {
+      "count": 1,
+      "total_ms": 45.16,
+      "min_ms": 45.16,
+      "mean_ms": 45.16,
+      "median_ms": 45.16,
+      "p95_ms": 45.16,
+      "max_ms": 45.16
+    },
+    "cli.generate_ts": {
+      "count": 1,
+      "total_ms": 36.25,
+      "min_ms": 36.25,
+      "mean_ms": 36.25,
+      "median_ms": 36.25,
+      "p95_ms": 36.25,
+      "max_ms": 36.25
+    },
+    "qemu.fsync_publish": {
+      "count": 18,
+      "total_ms": 25.76,
+      "min_ms": 0.72,
+      "mean_ms": 1.43,
+      "median_ms": 1.45,
+      "p95_ms": 2.0,
+      "max_ms": 2.24
+    },
+    "cli.parse_and_resolve": {
+      "count": 1,
+      "total_ms": 25.13,
+      "min_ms": 25.13,
+      "mean_ms": 25.13,
+      "median_ms": 25.13,
+      "p95_ms": 25.13,
+      "max_ms": 25.13
+    },
+    "fingerprint.host_versions": {
+      "count": 1,
+      "total_ms": 23.8,
+      "min_ms": 23.8,
+      "mean_ms": 23.8,
+      "median_ms": 23.8,
+      "p95_ms": 23.8,
+      "max_ms": 23.8
+    },
+    "qemu.verified_check": {
+      "count": 111,
+      "total_ms": 19.73,
+      "min_ms": 0.07,
+      "mean_ms": 0.18,
+      "median_ms": 0.15,
+      "p95_ms": 0.36,
+      "max_ms": 1.42
+    },
+    "fingerprint.qemu_img_info": {
+      "count": 1,
+      "total_ms": 11.45,
+      "min_ms": 11.45,
+      "mean_ms": 11.45,
+      "median_ms": 11.45,
+      "p95_ms": 11.45,
+      "max_ms": 11.45
+    },
+    "cli.load_vocabulary": {
+      "count": 1,
+      "total_ms": 9.04,
+      "min_ms": 9.04,
+      "mean_ms": 9.04,
+      "median_ms": 9.04,
+      "p95_ms": 9.04,
+      "max_ms": 9.04
+    },
+    "qemu.reserve_slot": {
+      "count": 95,
+      "total_ms": 8.16,
+      "min_ms": 0.03,
+      "mean_ms": 0.09,
+      "median_ms": 0.08,
+      "p95_ms": 0.14,
+      "max_ms": 0.17
+    },
+    "fingerprint.digest_kernel": {
+      "count": 1,
+      "total_ms": 4.27,
+      "min_ms": 4.27,
+      "mean_ms": 4.27,
+      "median_ms": 4.27,
+      "p95_ms": 4.27,
+      "max_ms": 4.27
+    },
+    "fingerprint.digest_initrd": {
+      "count": 1,
+      "total_ms": 3.69,
+      "min_ms": 3.69,
+      "mean_ms": 3.69,
+      "median_ms": 3.69,
+      "p95_ms": 3.69,
+      "max_ms": 3.69
+    },
+    "cli.prune_compiled": {
+      "count": 1,
+      "total_ms": 0.23,
+      "min_ms": 0.23,
+      "mean_ms": 0.23,
+      "median_ms": 0.23,
+      "p95_ms": 0.23,
+      "max_ms": 0.23
+    }
+  },
+  "behavioral_ops": {
+    "browser.text": {
+      "count": 54,
+      "total_ms": 60290.59,
+      "min_ms": 1.21,
+      "mean_ms": 1116.49,
+      "median_ms": 2.25,
+      "p95_ms": 3894.59,
+      "max_ms": 3897.31
+    },
+    "browser.visible": {
+      "count": 1399,
+      "total_ms": 41995.94,
+      "min_ms": 0.98,
+      "mean_ms": 30.02,
+      "median_ms": 2.17,
+      "p95_ms": 61.44,
+      "max_ms": 3890.02
+    },
+    "browser.goto": {
+      "count": 155,
+      "total_ms": 21674.79,
+      "min_ms": 32.34,
+      "mean_ms": 139.84,
+      "median_ms": 79.61,
+      "p95_ms": 486.96,
+      "max_ms": 751.59
+    },
+    "browser.click": {
+      "count": 178,
+      "total_ms": 14479.03,
+      "min_ms": 22.17,
+      "mean_ms": 81.34,
+      "median_ms": 58.47,
+      "p95_ms": 188.78,
+      "max_ms": 401.84
+    },
+    "http.read": {
+      "count": 251,
+      "total_ms": 8433.83,
+      "min_ms": 6.1,
+      "mean_ms": 33.6,
+      "median_ms": 20.0,
+      "p95_ms": 108.92,
+      "max_ms": 490.49
+    },
+    "browser.title": {
+      "count": 214,
+      "total_ms": 6028.57,
+      "min_ms": 1.16,
+      "mean_ms": 28.17,
+      "median_ms": 13.73,
+      "p95_ms": 106.99,
+      "max_ms": 357.77
+    },
+    "mock.count": {
+      "count": 37,
+      "total_ms": 5840.22,
+      "min_ms": 1.08,
+      "mean_ms": 157.84,
+      "median_ms": 104.94,
+      "p95_ms": 358.87,
+      "max_ms": 361.77
+    },
+    "browser.enabled": {
+      "count": 113,
+      "total_ms": 2602.18,
+      "min_ms": 1.47,
+      "mean_ms": 23.03,
+      "median_ms": 2.37,
+      "p95_ms": 138.67,
+      "max_ms": 539.88
+    },
+    "browser.fill": {
+      "count": 73,
+      "total_ms": 1185.5,
+      "min_ms": 4.89,
+      "mean_ms": 16.24,
+      "median_ms": 9.81,
+      "p95_ms": 63.17,
+      "max_ms": 84.71
+    },
+    "browser.upload": {
+      "count": 6,
+      "total_ms": 577.87,
+      "min_ms": 61.76,
+      "mean_ms": 96.31,
+      "median_ms": 76.62,
+      "p95_ms": 160.62,
+      "max_ms": 174.76
+    },
+    "http.request": {
+      "count": 14,
+      "total_ms": 502.37,
+      "min_ms": 11.89,
+      "mean_ms": 35.88,
+      "median_ms": 16.81,
+      "p95_ms": 93.07,
+      "max_ms": 94.35
+    },
+    "mock.request": {
+      "count": 5,
+      "total_ms": 374.94,
+      "min_ms": 2.3,
+      "mean_ms": 74.99,
+      "median_ms": 4.39,
+      "p95_ms": 288.28,
+      "max_ms": 358.65
+    },
+    "browser.value": {
+      "count": 17,
+      "total_ms": 316.79,
+      "min_ms": 1.43,
+      "mean_ms": 18.63,
+      "median_ms": 1.93,
+      "p95_ms": 59.68,
+      "max_ms": 283.07
+    },
+    "browser.attribute": {
+      "count": 28,
+      "total_ms": 213.32,
+      "min_ms": 1.23,
+      "mean_ms": 7.62,
+      "median_ms": 1.79,
+      "p95_ms": 51.46,
+      "max_ms": 65.52
+    },
+    "browser.url": {
+      "count": 200,
+      "total_ms": 107.04,
+      "min_ms": 0.37,
+      "mean_ms": 0.54,
+      "median_ms": 0.49,
+      "p95_ms": 0.81,
+      "max_ms": 2.77
+    },
+    "browser.select": {
+      "count": 13,
+      "total_ms": 87.29,
+      "min_ms": 5.05,
+      "mean_ms": 6.71,
+      "median_ms": 5.86,
+      "p95_ms": 9.59,
+      "max_ms": 11.18
+    },
+    "mock.stub": {
+      "count": 27,
+      "total_ms": 29.03,
+      "min_ms": 0.52,
+      "mean_ms": 1.07,
+      "median_ms": 0.78,
+      "p95_ms": 2.43,
+      "max_ms": 2.64
+    }
+  },
+  "slowest_tests": [
+    {
+      "test": "Replies to a chat question using a saved memory",
+      "project": "chromium-light-iphone-15",
+      "worker": 4,
+      "dur_ms": 15927.61,
+      "start_s": 72.56
+    },
+    {
+      "test": "Shows a fallback reply when the AI provider returns empty responses",
+      "project": "chromium-light-iphone-15",
+      "worker": 3,
+      "dur_ms": 14374.54,
+      "start_s": 72.55
+    },
+    {
+      "test": "Connections discovery hint navigates and stays dismissed across reloads",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 0,
+      "dur_ms": 14126.04,
+      "start_s": 27.78
+    },
+    {
+      "test": "Connections discovery hint navigates and stays dismissed across reloads",
+      "project": "chromium-light-iphone-15",
+      "worker": 4,
+      "dur_ms": 13438.33,
+      "start_s": 94.65
+    },
+    {
+      "test": "Events timeline shows extracted events and opens related memories",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 1,
+      "dur_ms": 12320.56,
+      "start_s": 29.67
+    },
+    {
+      "test": "Declines generic knowledge questions",
+      "project": "chromium-light-iphone-15",
+      "worker": 5,
+      "dur_ms": 11792.75,
+      "start_s": 75.75
+    },
+    {
+      "test": "Admin check-in email still delivers when a user turns off periodic check-ins",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 2,
+      "dur_ms": 11007.0,
+      "start_s": 2.5
+    },
+    {
+      "test": "The administrator can open admin pages",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 1,
+      "dur_ms": 10103.25,
+      "start_s": 2.5
+    },
+    {
+      "test": "Events timeline shows extracted events and opens related memories",
+      "project": "chromium-light-iphone-15",
+      "worker": 5,
+      "dur_ms": 9847.37,
+      "start_s": 97.93
+    },
+    {
+      "test": "Replies to a chat question using a saved memory",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 1,
+      "dur_ms": 9729.4,
+      "start_s": 12.62
+    },
+    {
+      "test": "Connections lists extracted people and filters by search",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 2,
+      "dur_ms": 8439.42,
+      "start_s": 28.91
+    },
+    {
+      "test": "Shows a fallback reply when the AI provider returns empty responses",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 0,
+      "dur_ms": 8205.18,
+      "start_s": 8.28
+    },
+    {
+      "test": "Ignoring a suggestion moves it to Ignored and Undo restores it",
+      "project": "chromium-light-iphone-15",
+      "worker": 5,
+      "dur_ms": 6831.02,
+      "start_s": 107.8
+    },
+    {
+      "test": "Replying to a suggestion moves it to Answered and sends it to Chat",
+      "project": "chromium-light-desktop-chrome",
+      "worker": 1,
+      "dur_ms": 6764.87,
+      "start_s": 42.01
+    },
+    {
+      "test": "Replying to a suggestion moves it to Answered and sends it to Chat",
+      "project": "chromium-light-iphone-15",
+      "worker": 4,
+      "dur_ms": 6718.57,
+      "start_s": 108.11
+    }
+  ],
+  "slowest_steps": [
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Removes a saved memory through chat",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3897.31,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Replies to a chat question using a saved memory",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3896.75,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Adds a new memory through chat",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3895.43,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Polls until a delayed AI reply arrives",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3894.14,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Removes a saved memory through chat",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3893.8,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Polls until a delayed AI reply arrives",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3891.73,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Replies to a chat question using a saved memory",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3890.81,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.visible",
+      "id": "chat-message-visible",
+      "test": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3890.02,
+      "detail": {
+        "id": "chat-message-visible",
+        "op": "browser.visible",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Sending a photo includes the prepared WebP image in the OpenAI vision request",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3889.18,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.visible",
+      "id": "chat-message-visible",
+      "test": "Shows a fallback reply when the AI provider returns empty responses",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3888.48,
+      "detail": {
+        "id": "chat-message-visible",
+        "op": "browser.visible",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.visible",
+      "id": "chat-message-visible",
+      "test": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3888.27,
+      "detail": {
+        "id": "chat-message-visible",
+        "op": "browser.visible",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Sending a photo includes the prepared WebP image in the OpenAI vision request",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3887.58,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Adds a new memory through chat",
+      "project": "chromium-light-desktop-chrome",
+      "dur_ms": 3882.93,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.visible",
+      "id": "system-error-message-visible",
+      "test": "Declines generic knowledge questions",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3880.67,
+      "detail": {
+        "id": "system-error-message-visible",
+        "op": "browser.visible",
+        "polled": true,
+        "attempts": 7
+      }
+    },
+    {
+      "name": "step.observe",
+      "op": "browser.text",
+      "id": "chat-reply-mentions",
+      "test": "Updates a saved memory through chat",
+      "project": "chromium-light-iphone-15",
+      "dur_ms": 3879.33,
+      "detail": {
+        "id": "chat-reply-mentions",
+        "op": "browser.text",
+        "polled": true,
+        "attempts": 7
+      }
+    }
+  ]
+}

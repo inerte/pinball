@@ -1,0 +1,277 @@
+{
+  "samples": 5,
+  "results": {
+    "pinball_chat_seeded": {
+      "summary": {
+        "count": 5,
+        "min_ms": 1793,
+        "median_ms": 1816,
+        "p95_ms": 1843.8,
+        "max_ms": 1850,
+        "mean_ms": 1817.2
+      },
+      "samples": [
+        {
+          "wall_ms": 3152.16,
+          "test_ms": 1819,
+          "restore_ms": 0,
+          "scenario_body_ms": 1819
+        },
+        {
+          "wall_ms": 3084.23,
+          "test_ms": 1794,
+          "restore_ms": 1,
+          "scenario_body_ms": 1793
+        },
+        {
+          "wall_ms": 3118.62,
+          "test_ms": 1809,
+          "restore_ms": 1,
+          "scenario_body_ms": 1808
+        },
+        {
+          "wall_ms": 3177.73,
+          "test_ms": 1851,
+          "restore_ms": 1,
+          "scenario_body_ms": 1850
+        },
+        {
+          "wall_ms": 3116.77,
+          "test_ms": 1817,
+          "restore_ms": 1,
+          "scenario_body_ms": 1816
+        }
+      ]
+    },
+    "handwritten_chat_seeded": {
+      "summary": {
+        "count": 5,
+        "min_ms": 157.11,
+        "median_ms": 198.91,
+        "p95_ms": 204.12,
+        "max_ms": 205.23,
+        "mean_ms": 184.51
+      },
+      "samples": [
+        {
+          "ok": true,
+          "connect_ms": 33.15,
+          "scenario_ms": 161.58,
+          "total_ms": 198.23,
+          "vm_ready_ms": 98.9
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.69,
+          "scenario_ms": 157.11,
+          "total_ms": 191.62,
+          "vm_ready_ms": 85.49
+        },
+        {
+          "ok": true,
+          "connect_ms": 31.26,
+          "scenario_ms": 205.23,
+          "total_ms": 242.72,
+          "vm_ready_ms": 85.71
+        },
+        {
+          "ok": true,
+          "connect_ms": 32.96,
+          "scenario_ms": 198.91,
+          "total_ms": 237.7,
+          "vm_ready_ms": 85.08
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.6,
+          "scenario_ms": 199.7,
+          "total_ms": 237.69,
+          "vm_ready_ms": 85.95
+        }
+      ]
+    },
+    "handwritten_chat_seeded_batched": {
+      "summary": {
+        "count": 5,
+        "min_ms": 142.08,
+        "median_ms": 153.66,
+        "p95_ms": 170.91,
+        "max_ms": 171.28,
+        "mean_ms": 156.78
+      },
+      "samples": [
+        {
+          "ok": true,
+          "connect_ms": 33.3,
+          "scenario_ms": 171.28,
+          "total_ms": 207.89,
+          "vm_ready_ms": 84.74
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.63,
+          "scenario_ms": 169.41,
+          "total_ms": 204.19,
+          "vm_ready_ms": 85.0
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.81,
+          "scenario_ms": 153.66,
+          "total_ms": 187.95,
+          "vm_ready_ms": 85.91
+        },
+        {
+          "ok": true,
+          "connect_ms": 32.52,
+          "scenario_ms": 142.08,
+          "total_ms": 179.94,
+          "vm_ready_ms": 85.1
+        },
+        {
+          "ok": true,
+          "connect_ms": 31.03,
+          "scenario_ms": 147.47,
+          "total_ms": 181.59,
+          "vm_ready_ms": 85.57
+        }
+      ]
+    },
+    "pinball_navigation": {
+      "summary": {
+        "count": 5,
+        "min_ms": 3538,
+        "median_ms": 3606,
+        "p95_ms": 3626.6,
+        "max_ms": 3631,
+        "mean_ms": 3596.6
+      },
+      "samples": [
+        {
+          "wall_ms": 4862.22,
+          "test_ms": 3539,
+          "restore_ms": 1,
+          "scenario_body_ms": 3538
+        },
+        {
+          "wall_ms": 4938.59,
+          "test_ms": 3600,
+          "restore_ms": 1,
+          "scenario_body_ms": 3599
+        },
+        {
+          "wall_ms": 4943.48,
+          "test_ms": 3610,
+          "restore_ms": 1,
+          "scenario_body_ms": 3609
+        },
+        {
+          "wall_ms": 4977.61,
+          "test_ms": 3632,
+          "restore_ms": 1,
+          "scenario_body_ms": 3631
+        },
+        {
+          "wall_ms": 4919.97,
+          "test_ms": 3607,
+          "restore_ms": 1,
+          "scenario_body_ms": 3606
+        }
+      ]
+    },
+    "handwritten_navigation": {
+      "summary": {
+        "count": 5,
+        "min_ms": 1865.47,
+        "median_ms": 1943.85,
+        "p95_ms": 1951.57,
+        "max_ms": 1953.21,
+        "mean_ms": 1923.77
+      },
+      "samples": [
+        {
+          "ok": true,
+          "connect_ms": 33.84,
+          "scenario_ms": 1953.21,
+          "total_ms": 1993.79,
+          "vm_ready_ms": 96.25
+        },
+        {
+          "ok": true,
+          "connect_ms": 31.45,
+          "scenario_ms": 1945.01,
+          "total_ms": 1980.74,
+          "vm_ready_ms": 86.49
+        },
+        {
+          "ok": true,
+          "connect_ms": 31.15,
+          "scenario_ms": 1943.85,
+          "total_ms": 1979.78,
+          "vm_ready_ms": 87.9
+        },
+        {
+          "ok": true,
+          "connect_ms": 32.88,
+          "scenario_ms": 1865.47,
+          "total_ms": 1902.86,
+          "vm_ready_ms": 84.37
+        },
+        {
+          "ok": true,
+          "connect_ms": 32.44,
+          "scenario_ms": 1911.3,
+          "total_ms": 1948.38,
+          "vm_ready_ms": 90.45
+        }
+      ]
+    },
+    "handwritten_navigation_batched": {
+      "summary": {
+        "count": 5,
+        "min_ms": 1772.6,
+        "median_ms": 1849.87,
+        "p95_ms": 1912.26,
+        "max_ms": 1926.07,
+        "mean_ms": 1840.01
+      },
+      "samples": [
+        {
+          "ok": true,
+          "connect_ms": 30.08,
+          "scenario_ms": 1926.07,
+          "total_ms": 1962.52,
+          "vm_ready_ms": 89.78
+        },
+        {
+          "ok": true,
+          "connect_ms": 32.84,
+          "scenario_ms": 1857.02,
+          "total_ms": 1895.08,
+          "vm_ready_ms": 87.59
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.25,
+          "scenario_ms": 1794.51,
+          "total_ms": 1829.47,
+          "vm_ready_ms": 88.65
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.56,
+          "scenario_ms": 1849.87,
+          "total_ms": 1885.08,
+          "vm_ready_ms": 87.82
+        },
+        {
+          "ok": true,
+          "connect_ms": 30.45,
+          "scenario_ms": 1772.6,
+          "total_ms": 1807.14,
+          "vm_ready_ms": 88.03
+        }
+      ]
+    }
+  }
+}

@@ -150,6 +150,11 @@ with tempfile.TemporaryDirectory() as temporary:
     ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
     ext_vmstate.write_bytes(b"y" * 8192)
     assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
+    ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash1")
+    assert ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash1")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash2")
+    ext_disk.write_bytes(b"d" * 8192)
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash1")
 
 # Verify shared ancestor locking, sibling parallelism, build coalescing, and invalidation upgrade.
 import threading
@@ -298,3 +303,21 @@ with tempfile.TemporaryDirectory() as temporary:
         machine.load_state(target)
         incoming = dict(machine.calls)["migrate-incoming"]["channels"][0]["addr"]
         assert incoming == {"transport": "file", "filename": str(target), "offset": 0}, incoming
+
+# Verify Worker.stop(release_slot=True) resets mock_server state before reuse.
+class StubMockServer:
+    def __init__(self):
+        self.calls = []
+
+    def set_scope(self, payload):
+        self.calls.append(payload)
+
+reset_worker = Worker.__new__(Worker)
+reset_worker.guest = None
+reset_worker.active_lock = None
+reset_worker.slot = None
+reset_worker.mock_server = StubMockServer()
+reset_worker.stop(release_slot=False)
+assert reset_worker.mock_server.calls == [], reset_worker.mock_server.calls
+reset_worker.stop(release_slot=True)
+assert reset_worker.mock_server.calls == [{}], reset_worker.mock_server.calls

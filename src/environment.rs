@@ -368,7 +368,7 @@ pub fn qemu_config(
     for (key, default, max) in [
         ("memory_mib", 2048, 8192),
         ("cpus", 2, 8),
-        ("max_concurrent", 2, 5),
+        ("max_concurrent", 2, 32),
         ("timeout_seconds", 120, 900),
         ("minimum_free_gib", 6, 1024),
         ("max_cache_gib", 8, 4096),
@@ -498,6 +498,11 @@ fn runtime_script(root: &Path, name: &str) -> Result<PathBuf> {
 }
 
 pub fn qemu_tool(root: &Path, arguments: &[&str], settings: &Value) -> Result<Value> {
+    let _span = crate::trace::Span::start(
+        "cli",
+        "cli.qemu_tool_fingerprint",
+        json!({ "args": arguments }),
+    );
     let path = runtime_script(root, "qemu.py")?;
     let mut command = Command::new("python3");
     command.arg(path).args(arguments);
