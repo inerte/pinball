@@ -28,3 +28,4 @@ max_cache_gib = 40
 - [2026-12-29-macos-m4-24gb-emilia](../runs/2026-12-29-macos-m4-24gb-emilia/report.md)
 - [2026-12-30-macos-m4-24gb-emilia-baseline-a](../runs/2026-12-30-macos-m4-24gb-emilia-baseline-a/report.md)
 - [2026-12-30-macos-m4-24gb-emilia-matrix-g](../runs/2026-12-30-macos-m4-24gb-emilia-matrix-g/report.md) (see [Experiment 018](../experiments/018-matrix-b-through-h-comparison.md) for Matrices B–H)
+- [2026-12-30-macos-m4-24gb-emilia-integrated-main](../runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md) (consolidated `main` `91217fd` vs `cee027a`, [Experiment 019](../experiments/019-integrated-main-baseline.md); daytime `~3.8c` background host load disclosed)

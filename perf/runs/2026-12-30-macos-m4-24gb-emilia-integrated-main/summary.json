@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "run_id": "2026-12-30-macos-m4-24gb-emilia-integrated-main",
+  "date": "2026-12-30",
+  "machine_id": "macos-m4-24gb",
+  "machine": {
+    "label": "Mac mini M4 (10c, 24 GiB)",
+    "os": "macOS 27.2.1 (26B131)",
+    "arch": "arm64",
+    "cpu": "Apple M4 (4P+6E)",
+    "cores": 10,
+    "ram_gib": 24,
+    "hypervisor": "QEMU 11.2.0 HVF",
+    "storage": "APFS"
+  },
+  "pinball": {
+    "base_sha": "91217fd",
+    "branch": "main (consolidated)",
+    "snapshot_format": "mmap-v2"
+  },
+  "workload": {
+    "name": "emilia",
+    "ref": "0fa43fad",
+    "scenarios": 56,
+    "executions": 95,
+    "branches": 9,
+    "snapshots": 18
+  },
+  "entries": [
+    {
+      "label": "Consolidated main vs cee027a: prev cee027a (w=8, n=5, ~3.8c BG load)",
+      "workers": 8,
+      "cold_s": 151.16,
+      "warm_med_s": 53.2,
+      "warm_min_s": 51.06,
+      "warm_max_s": 67.25,
+      "tests_per_sec": 1.79,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "Consolidated main vs cee027a: main 91217fd (w=3, n=2, ~3.8c BG load)",
+      "workers": 3,
+      "cold_s": 160.94,
+      "warm_med_s": 76.79,
+      "warm_min_s": 74.81,
+      "warm_max_s": 78.77,
+      "tests_per_sec": 1.24,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": -44.0
+    },
+    {
+      "label": "Consolidated main vs cee027a: main 91217fd (w=8, n=5, ~3.8c BG load)",
+      "workers": 8,
+      "cold_s": 160.94,
+      "warm_med_s": 53.02,
+      "warm_min_s": 50.71,
+      "warm_max_s": 67.2,
+      "tests_per_sec": 1.79,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    }
+  ]
+}

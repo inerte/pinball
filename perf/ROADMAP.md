@@ -2,6 +2,14 @@
 
 Living prioritized list of optimizations anchored to measured data in [runs/](runs/) and [experiments/](experiments/).
 
+## Consolidated `main` (`91217fd`) Authoritative Baseline
+
+See [Experiment 019](experiments/019-integrated-main-baseline.md) and [runs/2026-12-30-macos-m4-24gb-emilia-integrated-main](runs/2026-12-30-macos-m4-24gb-emilia-integrated-main/report.md) (`1,520/1,520` passed, 0 failures, 0 flakes; daytime `~3.8c` external CPU load disclosed — compare only within the same interleaved window):
+
+- **`prev` (`cee027a`, `w=8`, `n=5`):** `53.20s` med (`51.06–67.25s`, cold `w=3` `151.16s`).
+- **`main` (`91217fd`, `w=8`, `n=5`):** **`53.02s` med** (`50.71–67.20s`, `0.0 MiB` swap Δ all 5 rounds, cold `w=3` `160.94s`, warm `w=3` `76.79s` med).
+- Traced `w=8`: `qemu.create_overlay` **`13.0×` med**, `cdp.connect` **`-63.1%` tot**, `reconnect.retry_sleep` **`-52.6%`**, `browser.close` **`-56.3%` tot**, `snapshot.restore` **`-30.3%` tot** — absorbing restored `guest.ready_check` (`95/95`, `29.3s` cum).
+
 ## Completed & Measured (`perf/investigation`)
 
 | Optimization | Measured Impact (Emilia 95 runs, Mac mini M4) | Details |
