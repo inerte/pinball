@@ -39,11 +39,17 @@ See [Experiment 019](experiments/019-integrated-main-baseline.md) and [quiescent
 
 | Priority | Opportunity | Est. Impact | Complexity | Confidence |
 |---:|---|---|---|---|
-| 1 | **Set lightweight `restore_path` health endpoint** (instead of `GET /signin` SSR on restored browser) | **`-24–37s` cum** (`~3–5s` wall @ `w=8`) | Low | **High (measured in B)** |
-| 2 | **Validate Batch 2 / Matrix G on Linux KVM CI** (`.github/workflows/linux-kvm-bench.yml`) | Confirm Linux gains + update [machines/gha-ubuntu-latest-kvm.md](machines/gha-ubuntu-latest-kvm.md) | Low | High |
-| 3 | **Benchmark guest-rebuild Draft PR #26 (D2 `cdp-relay.py`) & Draft PR #25 (E2 `managed/init`)** | Unmeasured (requires managed guest build) | Medium | Medium |
-| 4 | **Make concurrent assertions default language behavior (PR #20)** | Emilia **`34.34s → 32.48s` med (-5.4%, 5/5 rounds)**, `step.verify` **`-40.0%` med (`-23.5%` cum)**; synthetic `1..250`: **`6.58×` aggregate (`32.12×` HTTP `n=250`)**; dedupe deferred | Medium | **Measured (PR #20)** |
-| 5 | **Benchmark on high-core hosts** (M5 Max 128 GiB, AWS KVM c7i/c8i) and revisit LPT (`c052cea`) at `w>=16` | Real data points for the ≤10s model | Low | High |
+| 1 | **Validate Batch 2 / Matrix G on Linux KVM CI** (`.github/workflows/linux-kvm-bench.yml`) | Confirm Linux gains + update [machines/gha-ubuntu-latest-kvm.md](machines/gha-ubuntu-latest-kvm.md) | Low | High |
+| 2 | **Benchmark guest-rebuild Draft PR #26 (D2 `cdp-relay.py`) & Draft PR #25 (E2 `managed/init`)** | Unmeasured (requires managed guest build) | Medium | Medium |
+| 3 | **Benchmark on high-core hosts** (M5 Max 128 GiB, AWS KVM c7i/c8i) and revisit LPT (`c052cea`) at `w>=16` | Real data points for the ≤10s model | Low | High |
+
+## Completed After Consolidation (`perf/concurrent-restore` & PR #20)
+
+| Optimization | Measured Impact (Same-Window Interleaved, `w=8`, Mac mini M4) | Status | Details |
+|---|---|---|---|
+| **Default concurrent assertions (PR #20)** | Emilia **`34.34s → 32.48s` med (-5.4%, 5/5 rounds)**, `step.verify` **`-40.0%` med (`-23.5%` cum)**; synthetic `1..250`: **`6.58×` aggregate (`32.12×` HTTP `n=250`)**; dedupe deferred | **Landed (PR #20)** | [007](experiments/007-assertion-concurrency-and-batching.md) |
+| **Concurrent snapshot restoration DAG (`perf/concurrent-restore`)** | Emilia **`35.66s → 32.89s` med (-7.8%, 5/5 rounds)**, p95 **`44.45s → 33.28s`**, `snapshot.restore` **`871.9 → 402.8ms` p50 (`-62.0%` cum)**, retries **`38 → 0`**, overlap saved **`+177.1ms` p50 (`+342.6ms` mean)**; warm `w=3`: `68.94s → 57.75s` (`-16.2%`) | **PR open** | [020](experiments/020-concurrent-snapshot-restore-and-readiness.md) |
+| Emilia `restore_path = "/auth/session"` config test | Faster in isolation (`126.2ms` vs `249.8ms` p50), but cookie dependency waits for `cdp.connect`: `conc_auth_session` **`35.01s`** vs `conc_signin` **`32.89s`** med | **Measured; not adopted** | [020](experiments/020-concurrent-snapshot-restore-and-readiness.md) |
 
 ## Workload / Config Wins (Emilia)
 

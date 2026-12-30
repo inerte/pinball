@@ -30,6 +30,7 @@ def summarize_ms(values_ms):
         "mean_ms": round(statistics.mean(values_ms), 2),
         "median_ms": round(statistics.median(values_ms), 2),
         "p95_ms": round(pct(values_ms, 95), 2),
+        "p99_ms": round(pct(values_ms, 99), 2),
         "max_ms": round(max(values_ms), 2),
     }
 
@@ -325,12 +326,12 @@ def analyze(trace_dir, out_summary=None, out_chrome=None, out_svg=None):
     print("Wall clock: %.2fs (%d events, %d tests)" % (summary["wall_clock_s"], len(events), len(test_events)))
     print("Playwright startup: %s ms | teardown: %s ms | avg/max conc: %s / %d" % (pw_startup_ms, pw_teardown_ms, avg_conc, max_conc))
     print("\nTop spans by cumulative ms:")
-    print("%-34s %6s %10s %9s %9s %9s" % ("span", "count", "total_ms", "med_ms", "p95_ms", "max_ms"))
+    print("%-34s %6s %10s %9s %9s %9s %9s" % ("span", "count", "total_ms", "med_ms", "p95_ms", "p99_ms", "max_ms"))
     for name, st in list(span_summary.items())[:25]:
-        print("%-34s %6d %10.1f %9.1f %9.1f %9.1f" % (name, st["count"], st["total_ms"], st["median_ms"], st["p95_ms"], st["max_ms"]))
+        print("%-34s %6d %10.1f %9.1f %9.1f %9.1f %9.1f" % (name, st["count"], st["total_ms"], st["median_ms"], st["p95_ms"], st["p99_ms"], st["max_ms"]))
     print("\nTop behavioral ops by cumulative ms:")
     for op, st in list(op_summary.items())[:15]:
-        print("%-34s %6d %10.1f %9.1f %9.1f %9.1f" % (op, st["count"], st["total_ms"], st["median_ms"], st["p95_ms"], st["max_ms"]))
+        print("%-34s %6d %10.1f %9.1f %9.1f %9.1f %9.1f" % (op, st["count"], st["total_ms"], st["median_ms"], st["p95_ms"], st["p99_ms"], st["max_ms"]))
     print("\nWorker stats:")
     for w, ws in worker_stats.items():
         print("  worker-%s: tests=%d busy=%.1fs idle=%.1fs util=%.1f%%" % (w, ws["tests"], ws["busy_ms"] / 1000, ws["idle_ms"] / 1000, ws["utilization_pct"]))
