@@ -47,6 +47,13 @@ and existing behavioral files before drafting scenarios.
    guest environment assumptions and reproduce the product behavior through
    the declared interface. Keep assertion strength and semantic coverage when
    fixing the underlying issue.
+8. Never modify production application code to make tests pass or run
+   faster. Do not add test-only modes, environment flags, shortened
+   timers/delays, or special-case bypasses to production code; test the
+   real product behavior as shipped. Isolate external dependencies only
+   at the network boundary via `[mocks.services.*]`, and improve test
+   speed through Pinball configuration, branch snapshots, and
+   concurrency.
 
 Use synthetic data. Query the framework guide for adapter arguments,
 matrix rules, packaging, and optional diagnostics.

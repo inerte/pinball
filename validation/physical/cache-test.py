@@ -453,3 +453,140 @@ with patch.object(qemu_module, "USE_MMAP_RAM", False):
         assert "durable disk" in str(error), error
     else:
         raise AssertionError("Worker.save() accepted an ephemeral_disk=True guest")
+# Verify cache integrity hardening: same-size preserved-mtime edits, corruption recovery,
+# concurrent fingerprint cache merges, strict integrity mode, overlay-template sidecar,
+# and trace redaction / URL sanitization.
+from qemu import (
+    FINGERPRINT_CACHE_VERSION,
+    Tracer,
+    _overlay_template_valid,
+    _prepare_overlay_template,
+    cached_digest,
+    digest,
+    file_fingerprint,
+    load_fingerprint_cache,
+    save_fingerprint_cache,
+)
+
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    cache = root / "cache"
+    cache.mkdir(mode=0o700)
+    target = root / "input.bin"
+    target.write_bytes(b"aaaa")
+    orig_stat = target.stat()
+    fp_cache_file, fp_cache = load_fingerprint_cache({"cache": str(cache)})
+    assert fp_cache_file == cache / ".fingerprint-cache.json"
+    fp_dirty = {}
+    d1 = cached_digest(target, fp_cache, fp_dirty)
+    assert d1 == digest(target)
+    save_fingerprint_cache(fp_cache_file, fp_cache, fp_dirty)
+    assert (fp_cache_file.stat().st_mode & 0o777) == 0o600
+    assert json.loads(fp_cache_file.read_text())["version"] == FINGERPRINT_CACHE_VERSION
+
+    # Same-size modification with preserved mtime_ns MUST invalidate cached_digest via st_ctime_ns.
+    target.write_bytes(b"bbbb")
+    os.utime(target, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+    _, reloaded = load_fingerprint_cache({"cache": str(cache)})
+    d2 = cached_digest(target, reloaded)
+    assert d2 != d1 and d2 == digest(target)
+
+    # Corrupt .fingerprint-cache.json recovers cleanly.
+    fp_cache_file.write_text("{not valid json")
+    _, recovered = load_fingerprint_cache({"cache": str(cache)})
+    assert recovered == {}
+
+    # Legacy unversioned .fingerprint-cache.json without dev/ctime_ns is discarded.
+    fp_cache_file.write_text(json.dumps({str(target): {"ino": orig_stat.st_ino, "mtime_ns": orig_stat.st_mtime_ns, "size": 4, "sha256": d1}}))
+    _, legacy = load_fingerprint_cache({"cache": str(cache)})
+    assert legacy == {}
+
+    # Exact-type validation rejects bool masquerading as int.
+    target.write_bytes(b"x")
+    bool_map = {str(target): {**file_fingerprint(target), "size": True, "sha256": d2}}
+    assert cached_digest(target, bool_map) == digest(target)
+
+    # Concurrent save_fingerprint_cache merges dirty entries without clobbering.
+    f_a = root / "a.txt"
+    f_b = root / "b.txt"
+    f_a.write_bytes(b"alpha")
+    f_b.write_bytes(b"beta")
+    _, m_a = load_fingerprint_cache({"cache": str(cache)})
+    _, m_b = load_fingerprint_cache({"cache": str(cache)})
+    dirty_a, dirty_b = {}, {}
+    cached_digest(f_a, m_a, dirty_a)
+    cached_digest(f_b, m_b, dirty_b)
+    save_fingerprint_cache(fp_cache_file, m_a, dirty_a)
+    save_fingerprint_cache(fp_cache_file, m_b, dirty_b)
+    _, merged = load_fingerprint_cache({"cache": str(cache)})
+    assert str(f_a) in merged and str(f_b) in merged
+
+    # Strict integrity mode bypasses both cached_digest and is_verified.
+    with patch.dict(os.environ, {"PINBALL_STRICT_INTEGRITY": "1"}):
+        with patch("qemu.digest", side_effect=AssertionError("strict mode must recompute digest")):
+            try:
+                cached_digest(f_a, merged)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError("strict mode reused cached fingerprint digest")
+
+    # Same-size preserved-mtime edit invalidates .verified/{key}.json and corrupt marker recovers.
+    v_worker = Worker.__new__(Worker)
+    v_worker.cache = cache
+    v_worker.run_id = temporary
+    v_key = "e" * 64
+    v_vm = root / "vmstate.bin"
+    v_vm.write_bytes(b"1111")
+    v_stat = v_vm.stat()
+    v_worker.mark_verified(v_key, v_vm, d1)
+    assert v_worker.is_verified(v_key, v_vm, d1)
+    assert (v_worker.verification_path(v_key).stat().st_mode & 0o777) == 0o600
+    with patch.dict(os.environ, {"PINBALL_STRICT_INTEGRITY": "1"}):
+        assert not v_worker.is_verified(v_key, v_vm, d1)
+    v_vm.write_bytes(b"2222")
+    os.utime(v_vm, ns=(v_stat.st_atime_ns, v_stat.st_mtime_ns))
+    assert not v_worker.is_verified(v_key, v_vm, d1)
+    v_worker.verification_path(v_key).write_text("{corrupt")
+    assert not v_worker.is_verified(v_key, v_vm, d1)
+
+    # overlay-template.json sidecar detects stale/corrupt/moved template and cleans up temp on error.
+    backing = root / "backing.qcow2"
+    backing.write_bytes(b"backing-data")
+    tmpl = root / "overlay-template.qcow2"
+    sidecar = root / "overlay-template.json"
+    with patch("qemu.create_overlay", side_effect=lambda b, t: Path(t).write_bytes(b"tmpl-data")):
+        assert _prepare_overlay_template(tmpl, sidecar, backing)
+    assert _overlay_template_valid(tmpl, sidecar, backing)
+    assert not _overlay_template_valid(tmpl, sidecar, root / "moved-backing.qcow2")
+    tmpl_stat = tmpl.stat()
+    tmpl.write_bytes(b"XXXX-data")
+    os.utime(tmpl, ns=(tmpl_stat.st_atime_ns, tmpl_stat.st_mtime_ns))
+    assert not _overlay_template_valid(tmpl, sidecar, backing)
+    def fail_overlay(b, t):
+        Path(t).write_bytes(b"partial")
+        raise subprocess.CalledProcessError(1, "qemu-img")
+    import subprocess
+    with patch("qemu.create_overlay", side_effect=fail_overlay):
+        assert not _prepare_overlay_template(tmpl, sidecar, backing)
+    assert not list(root.glob("overlay-template.qcow2.*.tmp"))
+
+    # Tracer redacts secrets (longest-first), strips URL credentials/queries/fragments, and sets 0600.
+    trace_dir = root / "trace"
+    tracer = Tracer(trace_dir=str(trace_dir), secrets=["tok", "tok-secret-99", "Private Branch"])
+    with tracer.span(
+        "qemu.lock_build",
+        branch="Private Branch",
+        note="Bearer tok-secret-99 and tok\x07",
+        url="https://user:pw@example.com:8443/api?token=abc#frag",
+        path="/health?secret=1#x",
+    ):
+        pass
+    tracer.close()
+    trace_file = next(trace_dir.glob("qemu-*.jsonl"))
+    assert (trace_file.stat().st_mode & 0o777) == 0o600
+    event = json.loads(trace_file.read_text().strip())
+    assert event["args"]["branch"] == "[REDACTED]", event
+    assert event["args"]["note"] == "Bearer [REDACTED] and [REDACTED]", event
+    assert event["args"]["url"] == "https://example.com:8443/api", event
+    assert event["args"]["path"] == "/health", event

@@ -23,14 +23,15 @@ Living prioritized list of optimizations anchored to measured data in [runs/](ru
 | 4 | **Static graph-weighted `--shard INDEX/TOTAL`** in `src/main.rs` | Better balance across CI shards as branch trees grow | Low | Medium |
 | 5 | **Benchmark on high-core hosts** (M5 Max 128 GiB, AWS KVM c7i/c8i) to validate scaling past `w=8` | Real data points for the ≤10s model | Low | High |
 
-## Workload / App-Side Wins (Emilia)
+## Workload / Config Wins (Emilia)
 
 | Opportunity | Measured Impact | Location |
 |---|---|---|
-| Make `chatPoller.start(accepted.pollCursor, 3000)` configurable (e.g., `100ms` in isolated/test) | `~49s` cumulative across 10 AI-reply scenarios; cuts longest single test ~3s | Emilia `apps/website/src/routes/relationship/+page.svelte:205` |
 | Raise `max_concurrent` from `3` → `8` (or machine-appropriate default) | Local warm `60.89s` → **`37.79s`** | Emilia `pinball/pinball.toml` |
 
 ## Investigated & Deferred (Dead Ends / Conditional Wins)
+
+- **Shortening Emilia's 3000ms `chatPoller` delay in test mode:** Explicitly excluded. Never modify production application code to make tests pass or run faster; `chatPoller` delay is real shipped product behavior.
 
 - **Prewarmed VM pool on 10-core M4:** Reached `0.0ms` median wait (`2.88s` for 24 restores), but hot on-demand `w=8` was faster (`2.34s`, `10.3 tests/s`, `3.55 GiB` vs `5.53 GiB` RSS). Revisit **only** on 32+ core hosts with spare RAM/CPU. See [003](experiments/003-prewarmed-vm-pool.md).
 - **Guest RAM below `2048 MiB` for Emilia:** `1536 MiB` timed out (`1/12` in `462.8s`) under Chromium + Wrangler/workerd. See [004](experiments/004-guest-ram-and-concurrency.md).
@@ -45,7 +46,7 @@ Calibrated against measured M4 runs (`runs/2026-12-29-macos-m4-24gb-emilia/feasi
 |---|---|---:|---:|---|
 | Baseline (`w=3`) | Mac mini M4 (10c, 24 GiB) | 3 | 93.58s | no |
 | **Batch 2 Actual (`w=8`)** | Mac mini M4 (10c, 24 GiB) | 8 | **38.50s** | no |
-| + Emilia 3s `chatPoller` fix + batched checks | Mac mini M4 (10c, 24 GiB) | 8 | ~27.86s | no |
+| + Batched checks (+ hypothetical 3s poll removed; non-goal, prod code stays untouched) | Mac mini M4 (10c, 24 GiB) | 8 | ~27.86s | no |
 | + Lightest guest (no CDP thrash) | Mac mini M4 (10c, 24 GiB) | 8 | ~18.19s | no |
 | Full stack optimized | Apple M4 Max (16c, 64 GiB) | 16 | ~10.29s | borderline |
 | Full stack optimized | **Apple M4 Ultra (32c, 128 GiB)** | 32 | **~6.18s** | **YES** |

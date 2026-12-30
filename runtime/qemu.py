@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -16,17 +17,98 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
+
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+FINGERPRINT_CACHE_VERSION = 1
+
+
+def strict_integrity():
+    return os.environ.get("PINBALL_STRICT_INTEGRITY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _load_redactions():
+    path = os.environ.get("PINBALL_REDACT_FILE") or ""
+    if not path:
+        raw_options = os.environ.get("PINBALL_RUN_OPTIONS") or ""
+        if raw_options:
+            try:
+                opts = json.loads(raw_options)
+                if isinstance(opts, dict) and isinstance(opts.get("redactFile"), str):
+                    path = opts["redactFile"]
+            except ValueError:
+                pass
+    if not path:
+        return []
+    try:
+        lines = [line.rstrip("\r") for line in Path(path).read_text(encoding="utf-8").splitlines()]
+    except OSError:
+        return []
+    return sorted((line for line in lines if line), key=len, reverse=True)
+
+
+def _sanitize_url_match(match):
+    raw = match.group(0)
+    try:
+        parsed = urlsplit(raw)
+        if not parsed.scheme or not parsed.hostname:
+            return "[URL]"
+        host = parsed.hostname
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+        return f"{parsed.scheme}://{host}{parsed.path}"
+    except ValueError:
+        return "[URL]"
+
+
+def redact_text(value, secrets, is_url_field=False):
+    out = value
+    for secret in secrets:
+        out = out.replace(secret, "[REDACTED]")
+    out = _CTRL_RE.sub("", out)
+    if "http://" in out or "https://" in out:
+        out = _URL_RE.sub(_sanitize_url_match, out)
+    if is_url_field:
+        for sep in ("?", "#"):
+            idx = out.find(sep)
+            if idx != -1:
+                out = out[:idx]
+    return out
+
+
+def redact_value(value, secrets, key=None):
+    if isinstance(value, str):
+        is_url_field = isinstance(key, str) and key.lower() in ("path", "url")
+        return redact_text(value, secrets, is_url_field=is_url_field)
+    if isinstance(value, dict):
+        return {
+            redact_text(str(k), secrets): redact_value(v, secrets, key=str(k))
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_value(item, secrets) for item in value]
+    return value
 
 
 class Tracer:
-    def __init__(self):
-        trace_dir = os.environ.get("PINBALL_TRACE_DIR")
+    def __init__(self, trace_dir=None, secrets=None):
+        trace_dir = os.environ.get("PINBALL_TRACE_DIR") if trace_dir is None else trace_dir
         self.file = None
         self.pid = os.getpid()
+        self.secrets = []
         if trace_dir:
+            self.secrets = _load_redactions() if secrets is None else sorted(
+                (s for s in secrets if s), key=len, reverse=True
+            )
             try:
-                Path(trace_dir).mkdir(parents=True, exist_ok=True)
-                self.file = (Path(trace_dir) / f"qemu-{self.pid}.jsonl").open("a", encoding="utf-8")
+                Path(trace_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+                trace_path = Path(trace_dir) / f"qemu-{self.pid}.jsonl"
+                fd = os.open(str(trace_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                self.file = os.fdopen(fd, "a", encoding="utf-8")
                 atexit.register(self.close)
             except OSError:
                 self.file = None
@@ -53,13 +135,13 @@ class Tracer:
             dur_us = (time.monotonic_ns() - start_ns) // 1000
             try:
                 self.file.write(json.dumps({
-                    "cat": cat,
-                    "name": name,
+                    "cat": redact_text(cat, self.secrets),
+                    "name": redact_text(name, self.secrets),
                     "ts_us": ts_us,
                     "dur_us": dur_us,
                     "pid": self.pid,
                     "tid": 0,
-                    "args": args,
+                    "args": redact_value(args, self.secrets),
                 }) + "\n")
                 self.file.flush()
             except OSError:
@@ -117,51 +199,132 @@ def digest(path):
         return result.hexdigest()
 
 
-def cached_digest(path, cache_map):
+def _is_int(value):
+    return type(value) is int
+
+
+def file_fingerprint(path):
     info = path.stat()
+    return {
+        "dev": info.st_dev,
+        "ino": info.st_ino,
+        "mtime_ns": info.st_mtime_ns,
+        "ctime_ns": info.st_ctime_ns,
+        "size": info.st_size,
+    }
+
+
+def _matches_file_fingerprint(entry, fp):
+    return (
+        isinstance(entry, dict)
+        and _is_int(entry.get("dev"))
+        and _is_int(entry.get("ino"))
+        and _is_int(entry.get("mtime_ns"))
+        and _is_int(entry.get("ctime_ns"))
+        and _is_int(entry.get("size"))
+        and entry["dev"] == fp["dev"]
+        and entry["ino"] == fp["ino"]
+        and entry["mtime_ns"] == fp["mtime_ns"]
+        and entry["ctime_ns"] == fp["ctime_ns"]
+        and entry["size"] == fp["size"]
+    )
+
+
+def _atomic_write_json(path, payload, mode=0o600):
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    try:
+        fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(path)
+        with directory_handle(path.parent) as stream:
+            os.fsync(stream.fileno())
+    except BaseException:
+        try:
+            if temp.exists():
+                temp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _check_private_dir(path):
+    info = path.stat()
+    if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("QEMU cache directory must be owned by the current user with mode 0700")
+
+
+def cached_digest(path, cache_map, dirty_map=None):
+    fp = file_fingerprint(path)
     key = str(path)
-    entry = cache_map.get(key)
+    entry = None if strict_integrity() else cache_map.get(key)
     if (
         isinstance(entry, dict)
-        and entry.get("ino") == info.st_ino
-        and entry.get("mtime_ns") == info.st_mtime_ns
-        and entry.get("size") == info.st_size
+        and _matches_file_fingerprint(entry, fp)
         and isinstance(entry.get("sha256"), str)
+        and _HEX64_RE.match(entry["sha256"]) is not None
     ):
         return entry["sha256"]
     value = digest(path)
-    cache_map[key] = {
-        "ino": info.st_ino,
-        "mtime_ns": info.st_mtime_ns,
-        "size": info.st_size,
-        "sha256": value,
-    }
+    record = {**fp, "sha256": value}
+    cache_map[key] = record
+    if dirty_map is not None:
+        dirty_map[key] = record
     return value
+
+
+def _parse_fingerprint_cache(cache_file):
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if (
+            isinstance(data, dict)
+            and data.get("version") == FINGERPRINT_CACHE_VERSION
+            and isinstance(data.get("entries"), dict)
+        ):
+            return data["entries"]
+    except (OSError, ValueError):
+        pass
+    return {}
 
 
 def load_fingerprint_cache(config):
     cache_dir = config.get("cache")
     if not cache_dir:
         return None, {}
-    cache_file = Path(cache_dir).parent / ".fingerprint-cache.json"
-    try:
-        data = json.loads(cache_file.read_text())
-        if isinstance(data, dict):
-            return cache_file, data
-    except (OSError, ValueError):
-        pass
-    return cache_file, {}
+    cache_path = Path(cache_dir)
+    if cache_path.exists():
+        try:
+            _check_private_dir(cache_path)
+        except (OSError, ValueError):
+            return None, {}
+    cache_file = cache_path / ".fingerprint-cache.json"
+    if strict_integrity():
+        return cache_file, {}
+    return cache_file, _parse_fingerprint_cache(cache_file)
 
 
-def save_fingerprint_cache(cache_file, cache_map):
+def save_fingerprint_cache(cache_file, cache_map, dirty_map=None):
     if cache_file is None:
         return
+    updates = cache_map if dirty_map is None else dirty_map
+    if not updates:
+        return
     try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        temp = cache_file.with_suffix(f".{os.getpid()}.tmp")
-        temp.write_text(json.dumps(cache_map))
-        temp.replace(cache_file)
-    except OSError:
+        cache_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _check_private_dir(cache_file.parent)
+        lock_file = cache_file.with_name(".fingerprint-cache.lock")
+        with lock_file.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            merged = _parse_fingerprint_cache(cache_file)
+            merged.update(updates)
+            _atomic_write_json(
+                cache_file,
+                {"version": FINGERPRINT_CACHE_VERSION, "entries": merged},
+                mode=0o600,
+            )
+    except (OSError, ValueError):
         pass
 
 
@@ -169,13 +332,14 @@ def fingerprint(config):
     root = Path(config["root"])
     identities = {}
     fp_cache_file, fp_cache = load_fingerprint_cache(config)
+    fp_dirty = {}
     with TRACE.span("fingerprint.base_files", cat="fingerprint") as fp_args:
         sizes = {}
         for key in ("kernel", "initrd", "disk"):
             path = (root / config[key]).resolve(strict=True)
             sizes[key] = path.stat().st_size
             with TRACE.span(f"fingerprint.digest_{key}", cat="fingerprint", size_bytes=sizes[key]):
-                identities[key] = cached_digest(path, fp_cache)
+                identities[key] = cached_digest(path, fp_cache, fp_dirty)
             config[key] = str(path)
         fp_args["sizes"] = sizes
     with TRACE.span("fingerprint.inputs", cat="fingerprint") as in_args:
@@ -190,10 +354,10 @@ def fingerprint(config):
                 if entry.is_file():
                     file_count += 1
                     total_bytes += entry.stat().st_size
-                    identities[str(entry)] = cached_digest(entry, fp_cache)
+                    identities[str(entry)] = cached_digest(entry, fp_cache, fp_dirty)
         in_args["files"] = file_count
         in_args["bytes"] = total_bytes
-    save_fingerprint_cache(fp_cache_file, fp_cache)
+    save_fingerprint_cache(fp_cache_file, fp_cache, fp_dirty)
     with TRACE.span("fingerprint.qemu_img_info", cat="fingerprint"):
         disk = json.loads(subprocess.check_output(
             ["qemu-img", "info", "--backing-chain", "--output=json", config["disk"]], text=True
@@ -227,6 +391,49 @@ def free_port():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         return listener.getsockname()[1]
+
+
+def _overlay_template_valid(template, sidecar, backing):
+    if not template.is_file() or not sidecar.is_file():
+        return False
+    try:
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        return (
+            isinstance(meta, dict)
+            and meta.get("backing") == str(backing)
+            and _matches_file_fingerprint(meta.get("backing_fp"), file_fingerprint(backing))
+            and _matches_file_fingerprint(meta.get("template_fp"), file_fingerprint(template))
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _prepare_overlay_template(template, sidecar, backing):
+    temp_tmpl = template.with_name(f"{template.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    try:
+        create_overlay(backing, temp_tmpl)
+        with temp_tmpl.open("rb") as stream:
+            os.fsync(stream.fileno())
+        temp_tmpl.replace(template)
+        with directory_handle(template.parent) as stream:
+            os.fsync(stream.fileno())
+        _atomic_write_json(
+            sidecar,
+            {
+                "backing": str(backing),
+                "backing_fp": file_fingerprint(backing),
+                "template_fp": file_fingerprint(template),
+            },
+            mode=0o600,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        try:
+            if temp_tmpl.exists():
+                temp_tmpl.unlink()
+        except OSError:
+            pass
+        return False
 
 
 def create_overlay(backing, target):
@@ -287,26 +494,22 @@ def clone_file(source, destination):
 def ensure_overlay_template(cache, key, backing):
     """Best-effort, non-blocking APFS overlay template creation (avoids concurrent qemu-img races)."""
     template = Path(cache) / key / "overlay-template.qcow2"
-    if template.is_file():
+    sidecar = Path(cache) / key / "overlay-template.json"
+    if _overlay_template_valid(template, sidecar, backing):
         return template
     lock_path = Path(cache) / f"{key}.overlay.lock"
-    temp_tmpl = template.with_suffix(f".{os.getpid()}.tmp")
     try:
         with lock_path.open("a") as lock_handle:
             try:
                 fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return template if template.is_file() else None
-            if not template.is_file():
-                create_overlay(backing, temp_tmpl)
-                temp_tmpl.replace(template)
-            return template
-    except (OSError, subprocess.SubprocessError):
-        try:
-            temp_tmpl.unlink()
-        except OSError:
-            pass
-        return template if template.is_file() else None
+                return template if _overlay_template_valid(template, sidecar, backing) else None
+            if not _overlay_template_valid(template, sidecar, backing):
+                if not _prepare_overlay_template(template, sidecar, backing):
+                    return None
+            return template if _overlay_template_valid(template, sidecar, backing) else None
+    except OSError:
+        return template if _overlay_template_valid(template, sidecar, backing) else None
 
 
 class Machine:
@@ -815,24 +1018,25 @@ class Worker:
         return Path(self.run_id) / f"verified-{key}"
 
     def vmstate_fingerprint(self, path):
-        info = path.stat()
-        return {"ino": info.st_ino, "mtime_ns": info.st_mtime_ns, "size": info.st_size}
+        return file_fingerprint(path)
 
     def mark_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None, disk=None, expected_disk=None):
         marker = self.verification_path(key)
-        temp = marker.with_suffix(f".{os.getpid()}.tmp")
         payload = {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
         if ram is not None:
             payload["ram"] = {"sha256": expected_ram, **self.vmstate_fingerprint(ram)}
         if disk is not None:
             payload["disk"] = {"sha256": expected_disk, **self.vmstate_fingerprint(disk)}
-        temp.write_text(json.dumps(payload))
-        temp.replace(marker)
+        _atomic_write_json(marker, payload, mode=0o600)
 
     def is_verified(self, key, vmstate, expected_sha256, ram=None, expected_ram=None, disk=None, expected_disk=None):
+        if strict_integrity():
+            return False
         try:
-            recorded = json.loads(self.verification_path(key).read_text())
+            recorded = json.loads(self.verification_path(key).read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            return False
+        if not isinstance(recorded, dict):
             return False
         expected = {"sha256": expected_sha256, **self.vmstate_fingerprint(vmstate)}
         if ram is not None:
@@ -987,9 +1191,11 @@ class Worker:
                         ram_share = False
             with TRACE.span("qemu.create_overlay", from_snapshot=(key is not None)):
                 cloned = False
-                if key is not None and platform.system() == "Darwin":
+                if key is not None and platform.system() == "Darwin" and not strict_integrity():
                     template = ensure_overlay_template(self.cache, key, backing)
-                    if template is not None and template.is_file():
+                    if template is not None and _overlay_template_valid(
+                        template, self.cache / key / "overlay-template.json", backing
+                    ):
                         try:
                             clone_file(template, image)
                             cloned = image.is_file()
