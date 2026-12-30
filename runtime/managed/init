@@ -59,9 +59,7 @@ if busybox grep -qw pinball_provision_app /proc/cmdline; then
     busybox cp /cdp-relay.py /guest/pinball/
     busybox cp /guest-adapter.py /guest/pinball/
     busybox cp /browser-command /guest/pinball/
-    if busybox grep -qE '(^|[^a-zA-Z0-9_-])apt(-get)?([[:space:]]|$)' /guest/app/provision; then
-        busybox chroot /guest apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-    fi
+    busybox chroot /guest apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
     busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./provision'
     busybox chroot /guest /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
     browser=$(busybox cat /browser-command)
