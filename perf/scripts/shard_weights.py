@@ -18,11 +18,17 @@ Examples:
 """
 import argparse
 import json
+import re
 import statistics
 import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
+
+
+def device_slug(name: str) -> str:
+    """Match src/devices.rs::device_slug (ASCII alphanumeric runs joined by '-')."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
 def _add_sample(buckets: Dict[str, List[float]], name: str, ms: float) -> None:
@@ -43,6 +49,7 @@ def extract_from_report(path: Path, device: Optional[str]) -> Dict[str, int]:
     if not runs:
         raise ValueError("Unrecognized report format in %s" % path)
 
+    device_filter = device_slug(device) if device else ""
     buckets: Dict[str, List[float]] = {}
     for run in runs:
         per_scenario: Dict[str, float] = {}
@@ -50,7 +57,7 @@ def extract_from_report(path: Path, device: Optional[str]) -> Dict[str, int]:
             if not isinstance(item, dict):
                 continue
             env = str(item.get("environment", ""))
-            if device and device.lower().replace(" ", "-") not in env.lower():
+            if device_filter and device_filter not in env.lower():
                 continue
             title = item.get("title") or item.get("name")
             dur = item.get("duration_ms")
@@ -62,6 +69,7 @@ def extract_from_report(path: Path, device: Optional[str]) -> Dict[str, int]:
 
 
 def extract_from_trace_dir(trace_dir: Path, device: Optional[str]) -> Dict[str, int]:
+    device_filter = device_slug(device) if device else ""
     per_worker_test: Dict[str, float] = {}
     for jsonl in sorted(trace_dir.glob("*.jsonl")):
         for line in jsonl.read_text(encoding="utf-8").splitlines():
@@ -76,7 +84,7 @@ def extract_from_trace_dir(trace_dir: Path, device: Optional[str]) -> Dict[str, 
             args = event.get("args") or {}
             title = args.get("test")
             project = str(args.get("project", ""))
-            if device and device.lower().replace(" ", "-") not in project.lower():
+            if device_filter and device_filter not in project.lower():
                 continue
             dur_us = event.get("dur_us")
             if isinstance(title, str) and isinstance(dur_us, (int, float)) and dur_us > 0:
@@ -101,9 +109,7 @@ def analyze_shards(
     if weights_path is not None:
         weights = json.loads(weights_path.read_text(encoding="utf-8"))
 
-    shards = []
-    unique_branches = set()
-    unique_branch_devices = set()
+    shard_tests_list: List[List[dict]] = []
     for idx in range(1, total + 1):
         cmd = [str(cli), "explain", "--root", str(project), "--shard", "%d/%d" % (idx, total)]
         if device:
@@ -112,7 +118,29 @@ def analyze_shards(
             cmd += ["--shard-weights", str(weights_path)]
         out = subprocess.check_output(cmd, text=True)
         ir = json.loads(out)
-        tests = ir.get("tests", [])
+        shard_tests_list.append(ir.get("tests", []))
+
+    def env_count(test: dict) -> int:
+        return max(1, len(test.get("environments") or []))
+
+    fallback_per_env = 1
+    if weights:
+        samples = [
+            max(1, int(weights[t["name"]]) // env_count(t))
+            for tests in shard_tests_list
+            for t in tests
+            if t.get("name") in weights
+        ]
+        if not samples:
+            samples = [int(v) for v in weights.values()]
+        if samples:
+            samples.sort()
+            fallback_per_env = max(1, samples[len(samples) // 2])
+
+    shards = []
+    unique_branches = set()
+    unique_branch_devices = set()
+    for idx, tests in enumerate(shard_tests_list, start=1):
         branches = {a for t in tests for a in t.get("ancestors", [])}
         bds = {
             (a, str(e.get("device", "")))
@@ -123,7 +151,15 @@ def analyze_shards(
         unique_branches.update(branches)
         unique_branch_devices.update(bds)
         execs = sum(len(t.get("environments", [])) for t in tests)
-        est_ms = sum(weights.get(t.get("name", ""), 0) for t in tests) if weights else None
+        if weights:
+            est_ms: Optional[int] = sum(
+                int(weights[t["name"]])
+                if t.get("name") in weights
+                else fallback_per_env * env_count(t)
+                for t in tests
+            )
+        else:
+            est_ms = None
         shards.append({
             "shard": "%d/%d" % (idx, total),
             "scenarios": len(tests),
