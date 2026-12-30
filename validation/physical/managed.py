@@ -11,7 +11,7 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / "target/debug/pinball"
+BIN = Path(os.environ.get("PINBALL_BIN") or (ROOT / "target/debug/pinball")).resolve()
 NEGATIVE = ROOT / "validation/negative"
 
 
