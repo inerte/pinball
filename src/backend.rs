@@ -270,17 +270,6 @@ pub fn generate_schedule(
         }
     }
     fs::create_dir_all(dir)?;
-    let any_remembers = tests.iter().any(test_remembers);
-    let any_device = entries.iter().any(|e| e.device.is_some());
-    let mut imports =
-        String::from("import { test, mutate, observe, verify, sequence, physicalBranches");
-    if any_remembers {
-        imports.push_str(", ScenarioValues");
-    }
-    if any_device && mode == "global-lpt" {
-        imports.push_str(", deviceUse");
-    }
-    imports.push_str(" } from 'pinball-runtime';\n");
     let reporter_literal = js(&serde_json::json!(reporter_path.to_string_lossy()));
     let config_path = dir.join("playwright.schedule.config.ts");
 
@@ -294,59 +283,50 @@ pub fn generate_schedule(
                 .then_with(|| a.source_file.cmp(&b.source_file))
                 .then_with(|| a.title.cmp(&b.title))
         });
-        let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-        for entry in &entries {
-            *counts
-                .entry((entry.project.clone(), entry.title.clone()))
-                .or_insert(0) += 1;
-        }
-        let mut spec = imports;
-        let mut mappings = Vec::new();
-        for entry in &entries {
+        let width = entries.len().saturating_sub(1).to_string().len().max(1);
+        for (rank, entry) in entries.iter().enumerate() {
+            let mut spec =
+                String::from("import { test, mutate, observe, verify, sequence, physicalBranches");
+            if test_remembers(entry.test) {
+                spec.push_str(", ScenarioValues");
+            }
+            if entry.device.is_some() {
+                spec.push_str(", deviceUse");
+            }
+            spec.push_str(" } from 'pinball-runtime';\n");
             let use_expr =
                 project_use_expr(&entry.browser, &entry.appearance, entry.device.as_deref());
             let project_expr = format!(
                 "{{ name: {}, use: {use_expr} }}",
                 js(&serde_json::json!(entry.project))
             );
-            let describe_label = if counts
-                .get(&(entry.project.clone(), entry.title.clone()))
-                .copied()
-                .unwrap_or(0)
-                > 1
-            {
-                format!("{} ({})", entry.project, entry.source_file)
-            } else {
-                entry.project.clone()
-            };
-            spec.push_str(&format!(
-                "test.describe({}, () => {{\n",
-                js(&serde_json::json!(describe_label))
-            ));
             let annotations = [
                 ("pinball-environment", entry.project.as_str()),
                 ("pinball-schedule-key", entry.key.as_str()),
             ];
+            let mut mappings = Vec::new();
             write_test_body(
                 &mut spec,
                 ir,
                 entry.test,
                 Some(&project_expr),
                 &annotations,
-                2,
+                0,
                 &mut mappings,
             );
-            spec.push_str("});\n");
+            // Emit one tiny file per execution (matching legacy layout) to avoid
+            // multi-MB single-file transform/source-map stalls in Playwright workers.
+            fs::write(dir.join(format!("s-{rank:0width$}.spec.ts")), spec)?;
         }
-        fs::write(dir.join("schedule.spec.ts"), spec)?;
         let config = format!(
-            "import {{ defineConfig }} from '@playwright/test';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[[{reporter_literal}]], projects:[{{ name: 'pinball-scheduled', testMatch: ['schedule.spec.ts'] }}], use:{{actionTimeout:15000, navigationTimeout:15000, trace:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'retain-on-failure':'off', screenshot:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'only-on-failure':'off'}}}});\n"
+            "import {{ defineConfig }} from '@playwright/test';\nexport default defineConfig({{testDir:'.', outputDir:process.env.PINBALL_ARTIFACT_DIR, fullyParallel:true, reporter:[[{reporter_literal}]], projects:[{{ name: 'pinball-scheduled', testMatch: ['s-*.spec.ts'] }}], use:{{actionTimeout:15000, navigationTimeout:15000, trace:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'retain-on-failure':'off', screenshot:JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{{}}').unsafeArtifacts?'only-on-failure':'off'}}}});\n"
         );
         fs::write(&config_path, config)?;
         return Ok(Some(config_path));
     }
 
     // proj-lpt: keep separate Playwright projects, sort tests within each project by LPT.
+    let any_device = entries.iter().any(|e| e.device.is_some());
     let mut by_project: BTreeMap<String, (Value, Value, Option<String>, Vec<ScheduledEntry<'_>>)> =
         BTreeMap::new();
     for entry in entries {
@@ -375,14 +355,19 @@ pub fn generate_schedule(
                 .then_with(|| a.source_file.cmp(&b.source_file))
                 .then_with(|| a.title.cmp(&b.title))
         });
-        let spec_name = format!("schedule-{pidx}.spec.ts");
-        let mut spec = imports.clone();
-        let mut mappings = Vec::new();
-        for entry in &list {
+        let width = list.len().saturating_sub(1).to_string().len().max(1);
+        for (rank, entry) in list.iter().enumerate() {
+            let mut spec =
+                String::from("import { test, mutate, observe, verify, sequence, physicalBranches");
+            if test_remembers(entry.test) {
+                spec.push_str(", ScenarioValues");
+            }
+            spec.push_str(" } from 'pinball-runtime';\n");
             let annotations = [
                 ("pinball-environment", entry.project.as_str()),
                 ("pinball-schedule-key", entry.key.as_str()),
             ];
+            let mut mappings = Vec::new();
             write_test_body(
                 &mut spec,
                 ir,
@@ -392,13 +377,14 @@ pub fn generate_schedule(
                 0,
                 &mut mappings,
             );
+            fs::write(dir.join(format!("p{pidx}-s-{rank:0width$}.spec.ts")), spec)?;
         }
-        fs::write(dir.join(&spec_name), spec)?;
+        let pattern = format!("p{pidx}-s-*.spec.ts");
         let use_expr = project_use_expr(&browser, &appearance, device.as_deref());
         project_defs.push(format!(
             "  {{ name: {}, testMatch: [{}], use: {use_expr} }}",
             js(&serde_json::json!(name)),
-            js(&serde_json::json!(spec_name))
+            js(&serde_json::json!(pattern))
         ));
     }
     let device_import = if any_device {
@@ -632,22 +618,92 @@ mod tests {
         assert!(cfg.is_file());
         let cfg_text = fs::read_to_string(&cfg).unwrap();
         assert!(cfg_text.contains("pinball-scheduled"));
+        assert!(cfg_text.contains("s-*.spec.ts"));
         assert!(cfg_text.contains("fullyParallel:true"));
 
-        let spec = fs::read_to_string(base.join("schedule.spec.ts")).unwrap();
-        let pos_s1_ip = spec.find("test(\"Scenario 1\", { annotation: [{ type: \"pinball-environment\", description: \"chromium-light-iphone-15\" }").unwrap();
-        let pos_s2_dc = spec.find("test(\"Scenario 2\", { annotation: [{ type: \"pinball-environment\", description: \"chromium-light-desktop-chrome\" }").unwrap();
-        let pos_s2_ip = spec.find("test(\"Scenario 2\", { annotation: [{ type: \"pinball-environment\", description: \"chromium-light-iphone-15\" }").unwrap();
-        let pos_s1_dc = spec.find("test(\"Scenario 1\", { annotation: [{ type: \"pinball-environment\", description: \"chromium-light-desktop-chrome\" }").unwrap();
-        let pos_s0_ip = spec.find("test(\"Scenario 0\", { annotation: [{ type: \"pinball-environment\", description: \"chromium-light-iphone-15\" }").unwrap();
-        let pos_s0_dc = spec.find("test(\"Scenario 0\", { annotation: [{ type: \"pinball-environment\", description: \"chromium-light-desktop-chrome\" }").unwrap();
-        assert!(pos_s1_ip < pos_s2_dc);
-        assert!(pos_s2_dc < pos_s2_ip);
-        assert!(pos_s2_ip < pos_s1_dc);
-        assert!(pos_s1_dc < pos_s0_ip);
-        assert!(pos_s0_ip < pos_s0_dc);
-        assert!(spec.contains("deviceUse(\"iPhone 15\", \"chromium\")"));
-        assert!(spec.contains("deviceUse(\"Desktop Chrome\", \"chromium\")"));
+        let expected = [
+            (
+                "s-0.spec.ts",
+                "Scenario 1",
+                "chromium-light-iphone-15",
+                "iPhone 15",
+            ),
+            (
+                "s-1.spec.ts",
+                "Scenario 2",
+                "chromium-light-desktop-chrome",
+                "Desktop Chrome",
+            ),
+            (
+                "s-2.spec.ts",
+                "Scenario 2",
+                "chromium-light-iphone-15",
+                "iPhone 15",
+            ),
+            (
+                "s-3.spec.ts",
+                "Scenario 1",
+                "chromium-light-desktop-chrome",
+                "Desktop Chrome",
+            ),
+            (
+                "s-4.spec.ts",
+                "Scenario 0",
+                "chromium-light-iphone-15",
+                "iPhone 15",
+            ),
+            (
+                "s-5.spec.ts",
+                "Scenario 0",
+                "chromium-light-desktop-chrome",
+                "Desktop Chrome",
+            ),
+        ];
+        for (file, title, env, device) in expected {
+            let text = fs::read_to_string(base.join(file)).unwrap();
+            assert_eq!(
+                text.matches("\ntest(").count(),
+                1,
+                "expected 1 test in {file}"
+            );
+            assert!(
+                !text.contains("test.describe("),
+                "unexpected test.describe in {file}"
+            );
+            assert!(
+                text.contains(&format!("test(\"{title}\"")),
+                "{file} missing title {title}"
+            );
+            assert!(
+                text.contains(&format!(
+                    "{{ type: \"pinball-environment\", description: \"{env}\" }}"
+                )),
+                "{file} missing env {env}"
+            );
+            assert!(
+                text.contains(&format!("deviceUse(\"{device}\", \"chromium\")")),
+                "{file} missing deviceUse {device}"
+            );
+        }
+        assert!(!base.join("schedule.spec.ts").exists());
+
+        // Above 10 executions: zero-pad filenames so Playwright sorts s-00..s-11 in exact order.
+        let base_pad =
+            std::env::temp_dir().join(format!("pinball-sched-pad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_pad);
+        generate_schedule(
+            &base_pad,
+            &sample_ir(6, true),
+            &base_pad.join("reporter.ts"),
+            "global-lpt",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(base_pad.join("s-00.spec.ts").is_file());
+        assert!(base_pad.join("s-09.spec.ts").is_file());
+        assert!(base_pad.join("s-11.spec.ts").is_file());
+        assert!(!base_pad.join("s-0.spec.ts").exists());
+        let _ = fs::remove_dir_all(&base_pad);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -696,11 +752,30 @@ mod tests {
         let cfg_text = fs::read_to_string(&cfg).unwrap();
         assert!(cfg_text.contains("chromium-light-desktop-chrome"));
         assert!(cfg_text.contains("chromium-light-iphone-15"));
+        assert!(cfg_text.contains("p0-s-*.spec.ts"));
+        assert!(cfg_text.contains("p1-s-*.spec.ts"));
 
-        let s0 = fs::read_to_string(base.join("schedule-0.spec.ts")).unwrap();
-        let s1 = fs::read_to_string(base.join("schedule-1.spec.ts")).unwrap();
-        assert!(s0.find("\"Scenario 1\"").unwrap() < s0.find("\"Scenario 0\"").unwrap());
-        assert!(s1.find("\"Scenario 0\"").unwrap() < s1.find("\"Scenario 1\"").unwrap());
+        assert!(
+            fs::read_to_string(base.join("p0-s-0.spec.ts"))
+                .unwrap()
+                .contains("\"Scenario 1\"")
+        );
+        assert!(
+            fs::read_to_string(base.join("p0-s-1.spec.ts"))
+                .unwrap()
+                .contains("\"Scenario 0\"")
+        );
+        assert!(
+            fs::read_to_string(base.join("p1-s-0.spec.ts"))
+                .unwrap()
+                .contains("\"Scenario 0\"")
+        );
+        assert!(
+            fs::read_to_string(base.join("p1-s-1.spec.ts"))
+                .unwrap()
+                .contains("\"Scenario 1\"")
+        );
+        assert!(!base.join("schedule-0.spec.ts").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -49,8 +49,8 @@
    - Zero-pad generated `case-{i:0width}.spec.ts` filenames when `tests.len() > 10` (preserves `case-0.spec.ts` for suites `<= 10`).
    - Add `schedule_key(project, source_file, title)` (64-bit FNV-1a hex16 — zero plaintext titles/paths/secrets persisted).
    - Add `generate_schedule(dir, ir, reporter_path, mode, history)` supporting `legacy`, `proj-lpt`, and `global-lpt`:
-     - `global-lpt` emits a single Playwright project (`pinball-scheduled`) with one `schedule.spec.ts`, wrapping each `(scenario, device)` execution in `test.describe(<env>, ...)` and passing explicit `project: { name, use }` + `pinball-environment` / `pinball-schedule-key` annotations.
-     - `proj-lpt` preserves multi-project config and sorts within each project.
+     - **`global-lpt`** emits a single Playwright project (`pinball-scheduled`) with **one tiny file per execution** (`s-{rank:0width}.spec.ts`, ~53 KB each, matching `legacy` layout), passing explicit `project: { name, use }` + `pinball-environment` / `pinball-schedule-key` annotations directly on flat `test(...)` declarations (no `test.describe` wrappers).
+     - **`proj-lpt`** preserves multi-project config and emits **one tiny file per execution per project** (`p{pidx}-s-{rank:0width}.spec.ts`).
      - Unseen tests in a partially warm suite receive the **p75** duration of known tests (prevents slow new tests from sinking to the tail).
      - Reuses existing `groups()` codegen so wave optimizations compose cleanly.
 2. **`src/main.rs`:**
@@ -61,6 +61,17 @@
    - Optional `options.project?: Data` on `physicalBranches()` (`const project = options.project ?? test.info().project;`).
    - `currentTestArgs()` and `Reporter.onTestEnd()` honor `pinball-environment` annotation fallback.
    - `Reporter.onEnd()` atomically writes hashed `passed` test durations (EWMA `0.7 * new + 0.3 * old`, `0o600`, temp + `renameSync`) to `PINBALL_DURATION_HISTORY`, capped at 5,000 entries.
+
+## Initial Measurement Catch (`84b9852` / `329ec08` — Monolithic Spec File Regression)
+
+First physical Matrix F probe (`#40`, `@benchmark`, `emilia-wt-perf`, `w=8`, 95/95 passed, `durations.json` verified `0o600` with 95 hex16 keys):
+- `legacy` (56 files, ~53 KB avg, `2.97 MB` total): **`34.90s`** (`med=2,124ms`, `0.0 MiB` swap)
+- `proj-lpt` (2 monolithic files: ~3.0 MB / 56 tests + ~2.1 MB / 39 tests): **`87.85–90.74s`** (`med=1,520–1,605ms`, `~1.57s/test × 56`)
+- `global-lpt` (1 monolithic file: ~5.1 MB / 95 tests): **`152.15–157.67s`** (`med=2,425–2,631ms`, `~1.62s/test × 95`)
+
+**Root cause:** Packing all tests into 1–2 multi-MB `.spec.ts` files (`3.0–5.1 MB` in a fresh `run_dir` nonce path) stalled Playwright workers between jobs (`9.4s` idle gap observed on worker 2 between `worker.dispose` at `6.13s` and next `worker.spawn` at `15.56s`) due to monolithic Babel transform + `sourceMapSupport.retrieveSourceMap` / `mapSourcePosition` (`playwright/lib/common/index.js:90–108, 1233–1245`, invoked via `captureRawStack` on every `test.step()`). Notice `87.85 / 153.63 = 0.572 ≈ 56 / 95 = 0.589` and `proj-lpt` median test duration (`1,520ms`) was actually *lower* than `legacy` (`2,124ms`).
+
+**Fix:** Split both `global-lpt` (`s-{rank:0width}.spec.ts`) and `proj-lpt` (`p{pidx}-s-{rank:0width}.spec.ts`) into **one ~53 KB file per execution** (matching `legacy` file granularity) while preserving zero-padded LPT ordering and the single `pinball-scheduled` project. Re-measurement queued for `@benchmark` after verification.
 
 ## Correctness & Isolation Guarantees
 
