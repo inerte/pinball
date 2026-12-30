@@ -119,16 +119,7 @@ def evaluate_run(label, run_obj, workers, meta, hist_map):
     max_dur = max(t["duration_ms"] for t in tests)
     lower_bound = max(total_dur / workers, max_dur)
 
-    def lex_key(t):
-        order = meta.get(t["title"], {}).get("order", 9999)
-        return (t["environment"], "case-%d.spec.ts" % order, t["title"])
-
-    def padded_key(t):
-        order = meta.get(t["title"], {}).get("order", 9999)
-        return (t["environment"], order, t["title"])
-
-    cur_jobs = [(t["duration_ms"], t["environment"], t["title"]) for t in sorted(tests, key=lex_key)]
-    pad_jobs = [(t["duration_ms"], t["environment"], t["title"]) for t in sorted(tests, key=padded_key)]
+    has_decl_order = bool(meta) and all(t["title"] in meta for t in tests)
 
     proj_lpt = []
     for p in projects:
@@ -146,11 +137,26 @@ def evaluate_run(label, run_obj, workers, meta, hist_map):
         )
     ]
 
-    opt_lpt = sorted(cur_jobs, key=lambda j: (-j[0], j[1], j[2]))
+    all_jobs = [(t["duration_ms"], t["environment"], t["title"]) for t in tests]
+    opt_lpt = sorted(all_jobs, key=lambda j: (-j[0], j[1], j[2]))
     spt = list(reversed(proj_lpt))
 
-    ms_cur, tw_cur = simulate_list_schedule(cur_jobs, workers)
-    ms_pad, _ = simulate_list_schedule(pad_jobs, workers)
+    if has_decl_order:
+        def lex_key(t):
+            order = meta[t["title"]]["order"]
+            return (t["environment"], "case-%d.spec.ts" % order, t["title"])
+
+        def padded_key(t):
+            order = meta[t["title"]]["order"]
+            return (t["environment"], order, t["title"])
+
+        cur_jobs = [(t["duration_ms"], t["environment"], t["title"]) for t in sorted(tests, key=lex_key)]
+        pad_jobs = [(t["duration_ms"], t["environment"], t["title"]) for t in sorted(tests, key=padded_key)]
+        ms_cur, tw_cur = simulate_list_schedule(cur_jobs, workers)
+        ms_pad, _ = simulate_list_schedule(pad_jobs, workers)
+    else:
+        ms_cur = tw_cur = ms_pad = None
+
     ms_plpt, tw_plpt = simulate_list_schedule(proj_lpt, workers)
     ms_glpt, tw_glpt = simulate_list_schedule(glob_lpt, workers)
     ms_opt, _ = simulate_list_schedule(opt_lpt, workers)
@@ -159,21 +165,22 @@ def evaluate_run(label, run_obj, workers, meta, hist_map):
     return {
         "label": label,
         "workers": workers,
+        "has_decl_order": has_decl_order,
         "measured_wall_s": round(run_obj["wall_s"], 3),
         "sum_dur_s": round(total_dur / 1000.0, 3),
         "lower_bound_s": round(lower_bound / 1000.0, 3),
-        "current_lex_s": round(ms_cur / 1000.0, 3),
-        "current_lex_waste_s": round(tw_cur / 1000.0, 3),
-        "padded_decl_s": round(ms_pad / 1000.0, 3),
+        "current_lex_s": round(ms_cur / 1000.0, 3) if ms_cur is not None else None,
+        "current_lex_waste_s": round(tw_cur / 1000.0, 3) if tw_cur is not None else None,
+        "padded_decl_s": round(ms_pad / 1000.0, 3) if ms_pad is not None else None,
         "hist_proj_lpt_s": round(ms_plpt / 1000.0, 3),
         "hist_proj_lpt_waste_s": round(tw_plpt / 1000.0, 3),
         "hist_glob_lpt_s": round(ms_glpt / 1000.0, 3),
         "hist_glob_lpt_waste_s": round(tw_glpt / 1000.0, 3),
         "oracle_glob_lpt_s": round(ms_opt / 1000.0, 3),
         "worst_spt_s": round(ms_spt / 1000.0, 3),
-        "delta_proj_lpt_s": round((ms_plpt - ms_cur) / 1000.0, 3),
-        "delta_glob_lpt_s": round((ms_glpt - ms_cur) / 1000.0, 3),
-        "delta_glob_lpt_pct": round((ms_glpt - ms_cur) / ms_cur * 100.0, 2),
+        "delta_proj_lpt_s": round((ms_plpt - ms_cur) / 1000.0, 3) if ms_cur is not None else None,
+        "delta_glob_lpt_s": round((ms_glpt - ms_cur) / 1000.0, 3) if ms_cur is not None else None,
+        "delta_glob_lpt_pct": round((ms_glpt - ms_cur) / ms_cur * 100.0, 2) if ms_cur else None,
     }
 
 
@@ -226,36 +233,50 @@ def main():
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=2) + "\n")
 
+    def fmt_s(v):
+        return ("%5.2fs" % v) if v is not None else "  n/a "
+
+    def fmt_tw(v):
+        return ("%4.2fs" % v) if v is not None else " n/a "
+
+    def fmt_delta(v):
+        return ("%+5.2fs" % v) if v is not None else "  n/a "
+
+    def fmt_pct(v):
+        return ("%+5.1f%%" % v) if v is not None else "  n/a "
+
     print("Correlations:", json.dumps(correlations))
+    if not any(row["has_decl_order"] for row in evaluations):
+        print("Note: declaration metadata missing (--project omitted or incomplete); cur/padded baseline timings and deltas are n/a.")
     print("\nEvaluations (out-of-sample history):")
     for row in evaluations:
         print(
-            "  %-22s meas=%5.2fs | cur=%5.2fs (tw=%4.2fs) | proj-LPT=%5.2fs (%+5.2fs) | glob-LPT=%5.2fs (%+5.2fs, %+5.1f%%)"
+            "  %-22s meas=%5.2fs | cur=%s (tw=%s) | proj-LPT=%5.2fs (%s) | glob-LPT=%5.2fs (%s, %s)"
             % (
                 row["label"],
                 row["measured_wall_s"],
-                row["current_lex_s"],
-                row["current_lex_waste_s"],
+                fmt_s(row["current_lex_s"]),
+                fmt_tw(row["current_lex_waste_s"]),
                 row["hist_proj_lpt_s"],
-                row["delta_proj_lpt_s"],
+                fmt_delta(row["delta_proj_lpt_s"]),
                 row["hist_glob_lpt_s"],
-                row["delta_glob_lpt_s"],
-                row["delta_glob_lpt_pct"],
+                fmt_delta(row["delta_glob_lpt_s"]),
+                fmt_pct(row["delta_glob_lpt_pct"]),
             )
         )
     print("\nFixed-cost scaling (w8-r2 durations, hist=w8-r1):")
     for row in scaling:
         print(
-            "  w=%2d | LB=%5.2fs | cur=%5.2fs | proj-LPT=%5.2fs (%+5.2fs) | glob-LPT=%5.2fs (%+5.2fs, %+5.1f%%) | opt=%5.2fs"
+            "  w=%2d | LB=%5.2fs | cur=%s | proj-LPT=%5.2fs (%s) | glob-LPT=%5.2fs (%s, %s) | opt=%5.2fs"
             % (
                 row["workers"],
                 row["lower_bound_s"],
-                row["current_lex_s"],
+                fmt_s(row["current_lex_s"]),
                 row["hist_proj_lpt_s"],
-                row["delta_proj_lpt_s"],
+                fmt_delta(row["delta_proj_lpt_s"]),
                 row["hist_glob_lpt_s"],
-                row["delta_glob_lpt_s"],
-                row["delta_glob_lpt_pct"],
+                fmt_delta(row["delta_glob_lpt_s"]),
+                fmt_pct(row["delta_glob_lpt_pct"]),
                 row["oracle_glob_lpt_s"],
             )
         )
