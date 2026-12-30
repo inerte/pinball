@@ -1,6 +1,6 @@
 # Experiment 013: Critical-Path Scheduling & Unified Worker Dispatch
 
-- **Status:** Complete — **measured in Matrix F v1 & v2 (`1,900/1,900` passed in v2); default set to zero-padded `legacy`, LPT modes kept opt-in**
+- **Status:** Consolidated in PR #18 — **landed:** deterministic zero-padded spec filenames (`case-00..55.spec.ts` when `tests.len() > 10`), `simulate_scheduler.py`, and Exp 013–014 docs; **removed from production / preserved in Git history (`c052cea65dd45ba3ff2782d946e27cdd78011302`):** optional LPT scheduler & duration-history infrastructure (both `proj-lpt` and `global-lpt` were slower than `legacy` at `w=8` on the 10-core M4)
 - **Simulation script:** [perf/scripts/simulate_scheduler.py](../scripts/simulate_scheduler.py)
 - **Measured runs:** Matrix F v2 (`perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-f-v2/`, `03e23f1` = `B 6d89217` + `perf/scheduler 69f6709`)
 - **Baseline data:** PR #12 (`cee027a`) `perf/runs/2026-12-29-macos-m4-24gb-emilia/batch2_after.json` + `trace-b2-w8-summary.json` + `trace-cold-summary.json` + local `trace-warm.json`
@@ -44,7 +44,23 @@
 
 *(I/O overlap: because LPT naturally starts the 20 3s-polling AI-reply tests first alongside CPU-bound tests, their 3s timer waits overlap with early/mid-run CPU work instead of extending the tail.)*
 
-## Implemented Changes (`perf/scheduler`)
+## Changes Landed on `main` vs Experimental LPT Implementation (Removed)
+
+### Landed in PR #18
+- **`src/backend.rs`:** Deterministic zero-padded `case-{i:0width$}.spec.ts` filenames when `tests.len() > 10` (preserves `case-0.spec.ts` for suites `<= 10`), plus `zero_pads_filenames_above_ten_tests` unit test.
+- **`perf/scripts/simulate_scheduler.py`:** Discrete-event scheduler simulator (reports `n/a` when `--project` declaration metadata is omitted/incomplete).
+- **Documentation:** Experiment 013 (this doc) and Experiment 014 (read-only Emilia branch audit).
+
+### Removed from Production Code (Preserved in Git History)
+The experimental LPT scheduler and duration-history infrastructure (`schedule_key()`, `generate_schedule()`, `PINBALL_SCHEDULER`, `PINBALL_DURATION_HISTORY`, `.pinball/durations.json`, `options.project`, `pinball-environment` annotation fallback) were **removed from `main` during PR #18 consolidation** because both `proj-lpt` (`+1.34s` med) and `global-lpt` (`+4.94s` med) were slower than zero-padded `legacy` (`32.01s` med) on the 10-core M4 (`w=8`).
+
+**How to revisit on higher-core (`w>=16`) machines:**
+The full split-file experimental LPT implementation is preserved in Git history at commit **`c052cea65dd45ba3ff2782d946e27cdd78011302`** (and commit `69f6709` for the split-file fix). To evaluate it on a 16+ core host:
+1. Checkout or cherry-pick `c052cea65dd45ba3ff2782d946e27cdd78011302` onto a branch off current `main`.
+2. Reconcile `src/main.rs` (`PINBALL_REDACT_FILE` + `select_shard_with_weights`) and `runtime/index.ts` (PR #23/#24 edits).
+3. Run rotated interleaved `legacy` vs `proj-lpt` vs `global-lpt` runs at `w>=16` (checking both tail waste *and* cumulative `test.total` contention).
+
+*Original experimental design kept below for reference:*
 
 1. **`src/backend.rs`:**
    - Zero-pad generated `case-{i:0width}.spec.ts` filenames when `tests.len() > 10` (preserves `case-0.spec.ts` for suites `<= 10`).
@@ -110,4 +126,4 @@ Measured by `@benchmark` (`#48`, `emilia-wt-perf`, `w=8`, 5 rotated interleaved 
 1. Splitting monolithic `schedule*.spec.ts` files eliminated the `2.6×–4.4×` Playwright stall (`proj-lpt` `89s → 33.35s`, `global-lpt` `154s → 36.95s`).
 2. `global-lpt` matched the mathematical model on balance (`qemu.worker_init`: `16 → 8`, `avg_conc`: `7.35 → 7.62`, worker busy spread **`32.86–33.30s`** — `0.44s` across all 8 workers!).
 3. **However**, fixed-cost simulation missed schedule-dependent contention: launching the 8 heaviest tests simultaneously at `t=0` and interleaving Desktop Chrome + iPhone 15 snapshots raised cumulative `test.total` by **`+25.2s (+10.5%)`**, overwhelming the `~2s` tail savings.
-4. **Shipped decision:** Default `PINBALL_SCHEDULER` to **`legacy`** (zero-padded `case-00..55.spec.ts`, which achieved **`32.01s` med / `31.52s` min / `103.78s` cold / `2.97 tests/s`** on Emilia `w=8`!), keeping `proj-lpt` and `global-lpt` strictly opt-in for high-core (`w>=16`) hosts where project-boundary idle tails dominate.
+4. **Consolidation decision:** Removed the optional LPT scheduler and duration-history infrastructure from production code (preserved in Git history at commit `c052cea65dd45ba3ff2782d946e27cdd78011302`) and landed only deterministic zero-padded `case-00..55.spec.ts` filenames (which achieved **`32.01s` med / `31.52s` min / `103.78s` cold / `2.97 tests/s`** on Emilia `w=8`), `simulate_scheduler.py`, and Exp 013–014 docs. Revisit LPT only on high-core (`w>=16`) hosts where project-boundary idle tails dominate contention.

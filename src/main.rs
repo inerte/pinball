@@ -1606,62 +1606,6 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     )
 }
 
-fn load_duration_history(path: &Path) -> std::collections::BTreeMap<String, u64> {
-    let mut out = std::collections::BTreeMap::new();
-    let Ok(bytes) = fs::read(path) else {
-        return out;
-    };
-    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
-        return out;
-    };
-    if parsed["version"] != 1 {
-        return out;
-    }
-    if let Some(map) = parsed["durations"].as_object() {
-        for (key, entry) in map {
-            if key.len() == 16
-                && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                && let Some(ms) = entry["ms"].as_u64().or_else(|| {
-                    entry["ms"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .map(|v| v.round() as u64)
-                })
-                && ms > 0
-            {
-                out.insert(key.clone(), ms);
-            }
-        }
-    }
-    out
-}
-
-fn has_project_arg(extra_args: &[String]) -> bool {
-    extra_args
-        .iter()
-        .any(|arg| arg == "--project" || arg.starts_with("--project="))
-}
-
-fn resolve_scheduler_mode(extra_args: &[String]) -> Result<String> {
-    let raw = match env::var("PINBALL_SCHEDULER") {
-        Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
-        // Default to zero-padded `legacy` (measured fastest on Emilia w=8 in Matrix F v2);
-        // keep `proj-lpt` and `global-lpt` opt-in for high-core (w>=16) hosts.
-        _ => "legacy".to_owned(),
-    };
-    match raw.as_str() {
-        "legacy" | "proj-lpt" | "global-lpt" => {}
-        other => bail!(
-            "invalid PINBALL_SCHEDULER value {other:?}; expected \"legacy\", \"proj-lpt\", or \"global-lpt\""
-        ),
-    }
-    if raw != "legacy" && has_project_arg(extra_args) {
-        Ok("legacy".to_owned())
-    } else {
-        Ok(raw)
-    }
-}
-
 fn execute(
     root: &Path,
     base: &Path,
@@ -1706,39 +1650,15 @@ fn execute(
     let status_path = base.join(format!("status-{}", std::process::id()));
     let _ = fs::remove_file(&status_path);
     touch_compiled_dir(output);
-    let extra_args = args
-        .iter()
-        .position(|a| a == "--")
-        .map(|i| &args[i + 1..])
-        .unwrap_or(&[]);
-    let scheduler_mode = resolve_scheduler_mode(extra_args)?;
-    let history_path = base.join("durations.json");
-    let history = if scheduler_mode != "legacy" {
-        load_duration_history(&history_path)
-    } else {
-        std::collections::BTreeMap::new()
-    };
-    let history_entries = history.len();
-    let config_path = match backend::generate_schedule(
-        &run_dir,
-        &ir,
-        &output.join("reporter.ts"),
-        &scheduler_mode,
-        &history,
-    )? {
-        Some(path) => path,
-        None => output.join("playwright.config.ts"),
-    };
     let mut command = Command::new("pnpm");
     command
         .args(["exec", "playwright", "test", "--config"])
-        .arg(&config_path)
+        .arg(output.join("playwright.config.ts"))
         .current_dir(root)
         .env("PINBALL_ROOT", root)
         .env("PINBALL_RUN_OPTIONS", run_options.to_string())
         .env("PINBALL_QEMU_CONFIG", vm_config.to_string())
-        .env("PINBALL_STATUS", &status_path)
-        .env("PINBALL_DURATION_HISTORY", &history_path);
+        .env("PINBALL_STATUS", &status_path);
     if let Some(path) = redact_file {
         command.env("PINBALL_REDACT_FILE", path);
     }
@@ -1753,15 +1673,16 @@ fn execute(
             "--timeout={}",
             vm_config["timeout_seconds"].as_u64().unwrap() * 1000 * 3
         ))
-        .args(extra_args);
+        .args(
+            args.iter()
+                .position(|a| a == "--")
+                .map(|i| &args[i + 1..])
+                .unwrap_or(&[]),
+        );
     let mut pw_span = trace::Span::start(
         "cli",
         "cli.playwright_exec",
-        json!({
-            "max_concurrent": vm_config["max_concurrent"],
-            "scheduler": scheduler_mode,
-            "history_entries": history_entries,
-        }),
+        json!({ "max_concurrent": vm_config["max_concurrent"] }),
     );
     let result = command.status();
     if let Some(ref mut span) = pw_span {
