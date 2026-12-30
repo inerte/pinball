@@ -1,6 +1,6 @@
 # Experiment 009: CDP Reconnection, Protocol Round Trips, and Device Emulation
 
-- **Status:** D1 measured in `@benchmark` Matrix D1 & Matrix G (`100%` pass rate, `0` swap); **D2 (`8899e3d`, `runtime/managed/cdp-relay.py`) pending managed guest rebuild**
+- **Status:** Consolidated in PR #24 — **D1 landed** (measured in `@benchmark` Matrix D1 & Matrix G, `100%` pass rate, `0` swap); **D2 (`8899e3d`, `runtime/managed/cdp-relay.py`) deferred to Draft PR #26** pending managed guest rebuild & measurement
 - **Baseline:** PR #12 (`cee027a`), archived trace `perf/runs/2026-12-29-macos-m4-24gb-emilia/`; Matrix D1 & G compared interleaved against Baseline B (`6d89217`) on `perf/measurement` (`29048de`)
 
 ## Hypothesis
@@ -74,7 +74,7 @@ Inspecting `playwright-core/lib/coreBundle.js` exposed four concrete round-trip/
 
 *Note: Editing `runtime/index.ts` changes the `identity.runtime` fingerprint hash (1 cold rebuild).*
 
-### D2 — Guest Relay (`runtime/managed/cdp-relay.py`, requires guest rebuild)
+### D2 — Guest Relay (`runtime/managed/cdp-relay.py`, deferred to Draft PR #26)
 
 - Set `socket.TCP_NODELAY = 1` on both `self.request` and `browser` sockets.
 - Set `allow_reuse_address = True` on `ThreadedRelay`.
@@ -94,7 +94,7 @@ Inspecting `playwright-core/lib/coreBundle.js` exposed four concrete round-trip/
 
 ## Verification & Regression Tests
 
-- `validation/cdp.test.mjs`: unit tests for `resolveCdpWsEndpoint()` (guest port rewrite, matching port, IPv6, `https→wss`, missing/empty URL, non-WS protocol) and `runtime/managed/cdp-relay.py` (`TCP_NODELAY` + `allow_reuse_address`).
+- `validation/cdp.test.mjs`: unit tests for `resolveCdpWsEndpoint()` (guest port rewrite, matching port, IPv6, `https→wss`, missing/empty URL, non-WS protocol). (The `cdp-relay.py` test moved with D2 to Draft PR #26.)
 - `validation/cdp.spec.mjs`: Playwright integration test with an in-process fake CDP HTTP+WebSocket server proving:
   - `/json/version` is requested **exactly once** per connect (2 total across branch build + leaf restore, never 4).
   - Guest port `9222` in `webSocketDebuggerUrl` is rewritten to the forwarded host port.
@@ -144,4 +144,4 @@ Source: `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-g/` (`w=8`, `n=5`, `0.
 ### Verdict
 
 - **Keep D1 (`40db5dc`).** It cleanly eliminates redundant protocol round trips (`wsReused=True` verified `96/96`), consistently cuts `cdp.connect` (`-12.0%` in D1, `-23.2%` in G) and `browser.close` (`-57.1%` in D1, `-55.4%` in G) with zero regressions and `100%` pass rate. Standalone wall-clock impact at saturated `w=8` is inside host noise because guest wakeup contention (`cdp.version_check` p95 tail spikes) dominates.
-- **D2 (`8899e3d`, `runtime/managed/cdp-relay.py`) — pending managed guest rebuild.** Could not be benchmarked in `emilia-wt-perf` because `.local/isolated` guest build inputs were absent; re-measure after the next guest image rebuild (ideally alongside Matrix E2 `ffebffc`).
+- **D2 (`8899e3d`, `runtime/managed/cdp-relay.py`) — deferred to Draft PR #26 (`perf/cdp-relay-draft`).** Could not be benchmarked in `emilia-wt-perf` because `.local/isolated` guest build inputs were absent; re-measure after the next guest image rebuild (ideally alongside Draft PR #25 / E2).
