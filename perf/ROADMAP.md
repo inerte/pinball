@@ -13,16 +13,18 @@ Living prioritized list of optimizations anchored to measured data in [runs/](ru
 | Persistent Python worker + QMP `MIGRATION` events + APFS `overlay-template.qcow2` + `SIGKILL` leaf disposal | `A_current` `174.2ms` → `A_fast_all` **`84.0ms`** (`load_state` `45.5ms` → `12.0ms`, `overlay` `12.2ms` → `3.0ms`) | [002](experiments/002-pipeline-overhead-batch1-batch2.md) |
 | Cached `fingerprint()` file digests | CLI fingerprint: `951ms` → **`125–236ms`** warm | [002](experiments/002-pipeline-overhead-batch1-batch2.md) |
 
-## Completed & Measured (`perf/measurement` Matrices A–H)
+## Completed & Measured (`perf/measurement` Experimental Matrices A–H)
 
-| Matrix / Optimization | Measured Impact (Same-Window Interleaved, `w=8`, Mac mini M4) | Details |
-|---|---|---|
-| Matrix B (`6d89217`, `@correctness`) | Integrity `0ms` overhead; sequential `ready_path` `+27.6s` cum (1 retry vs 27 in Batch 1) | [018](experiments/018-matrix-b-through-h-comparison.md) |
-| Matrix C (`98d5e81`, `@assertions`) | `step.verify` **`-6.6%` cum (`-18.9%` med)**, 0 flakes on 266 transitions; 1.5–26× synthetic | [018](experiments/018-matrix-b-through-h-comparison.md) |
-| Matrix D1 (`40db5dc`, `@cdp`) | `browser.close` **`-57%` cum**, `cdp.connect` **`-12%` cum**, `wsReused=True` 96/96 | [018](experiments/018-matrix-b-through-h-comparison.md) |
-| Matrix E1 (`4d86b96`, `@virtualization`) | `qemu.create_overlay` **`5.51→0.27ms` (20.4× med)**, cold `106.78s` | [018](experiments/018-matrix-b-through-h-comparison.md) |
-| **Matrix G (`b14cbcf` = B+C+D1+E1+H)** | **`33.67s → 33.10s` med (`-0.57s`, 4/5 rounds)**; test med **`2021→1797ms` (`-11.1%`)**; cold `104.34s` | [018](experiments/018-matrix-b-through-h-comparison.md) |
-| Matrix H (`ed0c6ba`, `@distributed`) | `--shard 1/2` (49/49) + `2/2` (46/46), 0 overlap, union 95/95 | [018](experiments/018-matrix-b-through-h-comparison.md) |
+> Note: Experimental Matrix G (`b14cbcf`) included deferred `cache.no-flush=on` and unmerged PR #20 concurrent assertions; it is **not** the final integrated `main`. See [018](experiments/018-matrix-b-through-h-comparison.md) for the exact consolidation disposition.
+
+| Matrix / Optimization | Measured Impact (Same-Window Interleaved, `w=8`, Mac mini M4) | Status | Details |
+|---|---|---|---|
+| Matrix B (`6d89217`, `@correctness`) | Integrity `0ms` overhead; sequential `ready_path` `+27.6s` cum (1 retry vs 27 in Batch 1) | **Landed (PR #23)** | [018](experiments/018-matrix-b-through-h-comparison.md) |
+| Matrix C (`98d5e81`, `@assertions`) | `step.verify` **`-6.6%` cum (`-18.9%` med)**, 0 flakes on 266 transitions; 1.5–26× synthetic | **Open (PR #20)** | [018](experiments/018-matrix-b-through-h-comparison.md) |
+| Matrix D1 (`40db5dc`, `@cdp`) | `browser.close` **`-57%` cum**, `cdp.connect` **`-12%` cum**, `wsReused=True` 96/96 | **Landed (PR #24)** | [018](experiments/018-matrix-b-through-h-comparison.md) |
+| Matrix E1 (`4d86b96`, `@virtualization`) | `qemu.create_overlay` **`5.51→0.27ms` (20.4× med)**, cold `106.78s` | **Landed w/o `no-flush` (PR #21)** | [018](experiments/018-matrix-b-through-h-comparison.md) |
+| **Matrix G (`b14cbcf` = B+C+D1+E1+H)** | **`33.67s → 33.10s` med (`-0.57s`, 4/5 rounds)**; test med **`2021→1797ms` (`-11.1%`)**; cold `104.34s` | **Experimental only** | [018](experiments/018-matrix-b-through-h-comparison.md) |
+| Matrix H (`ed0c6ba`, `@distributed`) | `--shard 1/2` (49/49) + `2/2` (46/46), 0 overlap, union 95/95 | **Landed (PR #22)** | [018](experiments/018-matrix-b-through-h-comparison.md) |
 
 ## Next High-ROI Pinball Wins
 
@@ -30,8 +32,9 @@ Living prioritized list of optimizations anchored to measured data in [runs/](ru
 |---:|---|---|---|---|
 | 1 | **Set lightweight `restore_path` health endpoint** (instead of `GET /signin` SSR on restored browser) | **`-24–37s` cum** (`~3–5s` wall @ `w=8`) | Low | **High (measured in B)** |
 | 2 | **Validate Batch 2 / Matrix G on Linux KVM CI** (`.github/workflows/linux-kvm-bench.yml`) | Confirm Linux gains + update [machines/gha-ubuntu-latest-kvm.md](machines/gha-ubuntu-latest-kvm.md) | Low | High |
-| 3 | **Benchmark guest-rebuild variants D2 (`cdp-relay.py`) & E2 (`managed/init`)** | Unmeasured (requires `.local/isolated` guest build) | Medium | Medium |
-| 4 | **Benchmark on high-core hosts** (M5 Max 128 GiB, AWS KVM c7i/c8i) + opt-in LPT (`w>=16`) | Real data points for the ≤10s model | Low | High |
+| 3 | **Benchmark guest-rebuild Draft PR #26 (D2 `cdp-relay.py`) & Draft PR #25 (E2 `managed/init`)** | Unmeasured (requires managed guest build) | Medium | Medium |
+| 4 | **Make concurrent assertions default language behavior (follow-up to open PR #20)** | `step.verify` `-19.8%` med on Emilia; `1.5–26×` on HTTP/dup suites | Medium | High |
+| 5 | **Benchmark on high-core hosts** (M5 Max 128 GiB, AWS KVM c7i/c8i) and revisit LPT (`c052cea`) at `w>=16` | Real data points for the ≤10s model | Low | High |
 
 ## Workload / Config Wins (Emilia)
 
@@ -43,7 +46,8 @@ Living prioritized list of optimizations anchored to measured data in [runs/](ru
 
 - **Shortening Emilia's 3000ms `chatPoller` delay in test mode:** Explicitly excluded. Never modify production application code to make tests pass or run faster; `chatPoller` delay is real shipped product behavior.
 - **`cpus=1` on Emilia M4 (`E3`):** `+10.0%` slower at `w=8` (`37.85s` vs `34.40s` med), `+30.5s` cold (`137.30s` vs `106.78s`); even `cpus=1, w=10` (`36.09s`) lost to `cpus=2, w=8`. Keep `cpus=2`. See [018](experiments/018-matrix-b-through-h-comparison.md).
-- **`global-lpt` / `proj-lpt` default on `w=8` (`F v2`):** Split files fixed the monolith stall (`154s → 36.95s`), but `global-lpt` inflated `test.total` `+25.2s` (`+4.94s` wall vs `legacy` `32.01s`). Keep `legacy` default (zero-padded filenames); keep LPT opt-in for `w>=16`. See [018](experiments/018-matrix-b-through-h-comparison.md).
+- **`global-lpt` / `proj-lpt` scheduling on `w=8` (`F v2`):** Split files fixed the monolith stall (`154s → 36.95s`), but `global-lpt` inflated `test.total` `+25.2s` (`+4.94s` wall vs `legacy` `32.01s`). Removed from production in PR #18 (preserved in Git history at `c052cea`); revisit only on `w>=16` hosts. See [013](experiments/013-critical-path-scheduling.md) and [018](experiments/018-matrix-b-through-h-comparison.md).
+- **`cache.no-flush=on` on disposable leaf overlays (`E1`):** Deferred from PR #21 (zero net wall gain at `w=8`, avoids weakening guest flush durability semantics). See [011](experiments/011-qemu-hvf-guest-virtualization.md).
 - **Prewarmed VM pool on 10-core M4:** Reached `0.0ms` median wait (`2.88s` for 24 restores), but hot on-demand `w=8` was faster (`2.34s`, `10.3 tests/s`, `3.55 GiB` vs `5.53 GiB` RSS). Revisit **only** on 32+ core hosts with spare RAM/CPU. See [003](experiments/003-prewarmed-vm-pool.md).
 - **Guest RAM below `2048 MiB` for Emilia:** `1536 MiB` timed out (`1/12` in `462.8s`) under Chromium + Wrangler/workerd. See [004](experiments/004-guest-ram-and-concurrency.md).
 - **QEMU `-nodefaults -no-user-config`:** Only shaved `1.0ms` (`84.0ms` → `83.0ms`). Not worth extra flag divergence.

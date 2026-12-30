@@ -1,6 +1,6 @@
 # Experiment 018: Matrices B–H Interleaved Comparison on Mac mini M4
 
-- **Status:** Complete (all runnable matrices measured; D2 & E2 deferred pending managed guest rebuild)
+- **Status:** Complete experimental record (consolidated selectively onto `main`; see **Consolidation Disposition** below — Matrix G is NOT the final integrated `main`)
 - **Owner:** `@benchmark` (branch `perf/measurement`)
 - **Workload:** Emilia `0fa43fad` (56 scenarios, 95 executions: 56 Desktop Chrome + 39 iPhone 15, 18 device-isolated snapshots, zero Emilia prod modifications)
 - **Host:** Mac mini M4 (`Apple M4`, 10 cores: 4P+6E, 24 GiB RAM, macOS 27.2.1 `26B131`, APFS, QEMU `11.2.0` HVF `mmap-v2`)
@@ -24,10 +24,27 @@ Never compare raw wall times across different windows — same-commit `B` shifte
 
 *\*Matrix B pre-restart quiet rounds r3–r5: A `38.16s` vs B `38.01s` med; r1–r2 had a `+1461 MiB` system swap spike.*
 
-## Pending (Approved, Not Yet Benchmarked on Guest)
+## Consolidation Disposition (`main` vs Experimental Matrix G)
 
-- **D2 (`8899e3d`):** `runtime/managed/cdp-relay.py` (`TCP_NODELAY` + `allow_reuse_address = True`) — requires managed guest rebuild (`root.qcow2`). Not runnable in `emilia-wt-perf` without `.local/isolated` build artifacts.
-- **E2 (`8799288`):** `runtime/managed/init` (remove `--disable-dev-shm-usage` + background suppression flags) — requires managed guest rebuild (`initrd`). Same limitation.
+> **Important:** **Matrix G (`b14cbcf`) was an experimental integration worktree**, NOT the final integrated `main` (it included deferred `cache.no-flush=on` and unmerged PR #20 concurrent assertions). The authoritative integrated `main` baseline is recorded separately in Experiment 019.
+
+| Original PR / Item | Exact Ref | Disposition |
+|---|---|---|
+| **PR #23** (Correctness: cache integrity, seq `ready_path`, redaction) | `6d89217` → `0d2cbec` | **Landed on `main`** |
+| **PR #21 E1** (`clonefile(2)`, overlay lock/pre-create, ephemeral save guard) | `4d86b96` / `8799288` | **Landed on `main`** (integrated with PR #23 sidecar + strict integrity) |
+| **PR #21 `cache.no-flush=on`** | `4d86b96` | **Deferred** (zero net wall gain at `w=8`; avoids weakening flush durability semantics) |
+| **PR #21 E2** (`runtime/managed/init` `/dev/shm` + Chromium flags) | `ffebffc` | **Deferred to Draft PR #25** (requires managed guest rebuild & measurement) |
+| **PR #21 E3** (`cpus=1` vs `cpus=2`) | Matrix E3 | **Rejected** (`+10.0%` slower at `w=8`; keep `cpus=2`, docs retained) |
+| **PR #24 D1** (CDP WS reuse, parallel emulation, leaf teardown) | `40db5dc` | **Landed on `main`** |
+| **PR #24 D2** (`runtime/managed/cdp-relay.py` `TCP_NODELAY`) | `8899e3d` | **Deferred to Draft PR #26** (requires managed guest rebuild & measurement) |
+| **PR #22** (Weighted sharding, `--shard-weights`, hardened Linux KVM bench workflow) | `ed0c6ba` / `0ed667a` | **Landed on `main`** (sharding correctness verified; distributed wall times are projections) |
+| **PR #18** (Zero-padded spec filenames `case-00..55.spec.ts` + Exp 013–014 docs) | `c052cea` (full LPT) | **Simplified & landed on `main`** (LPT & duration history removed from prod, preserved in Git history at `c052cea` for `w>=16`) |
+| **PR #20** (Concurrent wave-planned `verify()` assertions) | `98d5e81` / `ac9e9c7` | **Left open & unmerged** (dedicated follow-up to make concurrent assertions default language behavior) |
+
+## Pending (Deferred Draft PRs / CI)
+
+- **D2 (Draft PR #26, `8899e3d`):** `runtime/managed/cdp-relay.py` (`TCP_NODELAY` + `allow_reuse_address = True`) — requires managed guest rebuild (`root.qcow2`). Not runnable in `emilia-wt-perf` without `.local/isolated` build artifacts.
+- **E2 (Draft PR #25, `ffebffc`):** `runtime/managed/init` (remove `--disable-dev-shm-usage` + background suppression flags) — requires managed guest rebuild (`initrd`). Same limitation.
 - **Linux KVM (`gha-ubuntu-latest-kvm`):** `.github/workflows/linux-kvm-bench.yml` ready for manual `workflow_dispatch`.
 
 ## Key Lessons
@@ -36,5 +53,5 @@ Never compare raw wall times across different windows — same-commit `B` shifte
 2. **Real hardware beats pure trace simulation.** `global-lpt` looked like a `-1.6s` to `-2.3s` win in simulation, yet cost **`+4.94s`** on real M4 hardware because launching the 8 heaviest tests simultaneously and interleaving both device snapshots inflated cumulative work by **`+25.2s`**.
 3. **Biggest remaining levers (not yet applied):**
    - **Pinball / Emilia config:** `restore_path` (lightweight health endpoint instead of `GET /signin` SSR) removes **`~24–37s` cumulative** (`~3–5s` wall-equivalent at `avg_conc=7.4`) while preserving backend-down detection!
-   - **Emilia app:** `chatPoller.start(..., 3000)` remains the largest workload bottleneck (`~49s` cumulative, longest single test `~3s`).
+   - **Workload constraint (PR #15):** Emilia's `chatPoller.start(..., 3000)` (`~49s` cumulative, longest single test `~3s`) is real shipped production behavior and is **explicitly excluded** as an optimization target — never modify production code for tests.
    - **Note:** Never sum overlapping cumulative savings to claim a wall-clock total.
