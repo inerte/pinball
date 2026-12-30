@@ -1,0 +1,79 @@
+name: Linux KVM Benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to benchmark (defaults to workflow ref)"
+        required: false
+        type: string
+
+jobs:
+  linux-kvm-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+          test -r /dev/kvm -a -w /dev/kvm
+      - name: Install QEMU and guest build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cpio libarchive-tools zstd
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pinball/managed-linux
+          key: pinball-managed-linux-x86_64-${{ hashFiles('runtime/managed_guest.py', 'runtime/managed/**') }}
+      - name: Build release CLI and runtime
+        run: |
+          cargo build --release --locked
+          cargo build --locked
+          node runtime/scripts/build.mjs
+          pnpm install --frozen-lockfile
+      - name: Record host and tool metadata
+        run: |
+          mkdir -p perf/artifacts/linux-kvm-bench
+          {
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "uname=$(uname -a)"
+            echo "nproc=$(nproc)"
+            echo "qemu=$(qemu-system-x86_64 --version | head -n 1)"
+            echo "zstd=$(zstd --version | head -n 1)"
+            echo "--- meminfo ---"
+            head -n 5 /proc/meminfo
+            echo "--- df ---"
+            df -h / /dev/shm
+          } | tee perf/artifacts/linux-kvm-bench/host.txt
+          target/release/pinball doctor | tee perf/artifacts/linux-kvm-bench/doctor.json
+      - name: Run managed Linux KVM suite with structured tracing
+        run: |
+          rm -rf /tmp/pb-trace-kvm
+          mkdir -p /tmp/pb-trace-kvm
+          PINBALL_TRACE_DIR=/tmp/pb-trace-kvm python3 validation/physical/managed.py | tee perf/artifacts/linux-kvm-bench/managed.log
+          python3 perf/scripts/analyze_trace.py /tmp/pb-trace-kvm \
+            --summary perf/artifacts/linux-kvm-bench/trace-managed-summary.json
+      - name: Upload compact KVM benchmark summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-kvm-bench-summary
+          path: |
+            perf/artifacts/linux-kvm-bench/host.txt
+            perf/artifacts/linux-kvm-bench/doctor.json
+            perf/artifacts/linux-kvm-bench/managed.log
+            perf/artifacts/linux-kvm-bench/trace-managed-summary.json
+          retention-days: 30

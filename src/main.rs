@@ -407,7 +407,39 @@ fn parse_shard(spec: &str) -> Result<(usize, usize)> {
     Ok((index, total))
 }
 
+fn parse_shard_weights(path: &Path) -> Result<std::collections::BTreeMap<String, u64>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("could not read --shard-weights {}", path.display()))?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in --shard-weights {}", path.display()))?;
+    let map = parsed.as_object().context(
+        "--shard-weights must be a JSON object mapping scenario names to positive durations (ms)",
+    )?;
+    let mut weights = std::collections::BTreeMap::new();
+    for (name, value) in map {
+        let ms = value.as_f64().with_context(|| {
+            format!("--shard-weights entry {name:?} must be a positive number (ms)")
+        })?;
+        if !ms.is_finite() || ms <= 0.0 {
+            bail!("--shard-weights entry {name:?} must be a finite positive number (ms)");
+        }
+        let rounded = ms.round().clamp(1.0, (u64::MAX / 2) as f64) as u64;
+        weights.insert(name.clone(), rounded);
+    }
+    Ok(weights)
+}
+
+#[cfg(test)]
 fn select_shard(tests: Vec<Value>, index: usize, total: usize) -> Vec<Value> {
+    select_shard_with_weights(tests, index, total, None)
+}
+
+fn select_shard_with_weights(
+    tests: Vec<Value>,
+    index: usize,
+    total: usize,
+    weights: Option<&std::collections::BTreeMap<String, u64>>,
+) -> Vec<Value> {
     use std::collections::{BTreeMap, BTreeSet};
 
     if tests.is_empty() {
@@ -417,7 +449,48 @@ fn select_shard(tests: Vec<Value>, index: usize, total: usize) -> Vec<Value> {
         return tests;
     }
 
-    let cap = tests.len().div_ceil(total);
+    let env_count = |test: &Value| -> u64 {
+        test["environments"]
+            .as_array()
+            .map_or(1, |envs| envs.len().max(1) as u64)
+    };
+
+    let fallback_per_env: u64 = if let Some(map) = weights {
+        let mut samples: Vec<u64> = tests
+            .iter()
+            .filter_map(|t| {
+                let name = t["name"].as_str()?;
+                let w = *map.get(name)?;
+                Some((w / env_count(t)).max(1))
+            })
+            .collect();
+        if samples.is_empty() {
+            samples = map.values().copied().collect();
+        }
+        if samples.is_empty() {
+            1
+        } else {
+            samples.sort_unstable();
+            samples[samples.len() / 2].max(1)
+        }
+    } else {
+        1
+    };
+
+    let weight_of = |test: &Value| -> u64 {
+        let envs = env_count(test);
+        match weights {
+            Some(map) => test["name"]
+                .as_str()
+                .and_then(|name| map.get(name).copied())
+                .unwrap_or_else(|| fallback_per_env.saturating_mul(envs)),
+            None => envs,
+        }
+    };
+
+    let split_individually = weights.is_some();
+    let total_weight: u128 = tests.iter().map(|t| u128::from(weight_of(t))).sum();
+    let w_cap = total_weight.div_ceil(total as u128);
     let mut direct_tests: BTreeMap<Option<String>, Vec<Value>> = BTreeMap::new();
     let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut roots: BTreeSet<String> = BTreeSet::new();
@@ -441,7 +514,8 @@ fn select_shard(tests: Vec<Value>, index: usize, total: usize) -> Vec<Value> {
 
     struct Cluster {
         key: String,
-        branch_count: usize,
+        ancestors: BTreeSet<String>,
+        weight: u128,
         tests: Vec<Value>,
     }
 
@@ -461,111 +535,182 @@ fn select_shard(tests: Vec<Value>, index: usize, total: usize) -> Vec<Value> {
         all
     }
 
-    fn count_subtree(
+    fn weight_subtree(
         branch: &str,
         direct_tests: &BTreeMap<Option<String>, Vec<Value>>,
         children: &BTreeMap<String, BTreeSet<String>>,
-    ) -> usize {
-        let own = direct_tests
+        weight_of: &dyn Fn(&Value) -> u64,
+    ) -> u128 {
+        let own: u128 = direct_tests
             .get(&Some(branch.to_owned()))
-            .map_or(0, Vec::len);
-        let child_sum = children.get(branch).map_or(0, |child_names| {
+            .map_or(0, |list| {
+                list.iter().map(|t| u128::from(weight_of(t))).sum()
+            });
+        let child_sum: u128 = children.get(branch).map_or(0, |child_names| {
             child_names
                 .iter()
-                .map(|c| count_subtree(c, direct_tests, children))
+                .map(|c| weight_subtree(c, direct_tests, children, weight_of))
                 .sum()
         });
         own + child_sum
     }
 
-    fn make_cluster(key: String, tests: Vec<Value>) -> Cluster {
-        let unique_branches: BTreeSet<&str> = tests
+    fn make_cluster(key: String, tests: Vec<Value>, weight_of: &dyn Fn(&Value) -> u64) -> Cluster {
+        let ancestors: BTreeSet<String> = tests
             .iter()
             .filter_map(|t| t["ancestors"].as_array())
             .flatten()
             .filter_map(Value::as_str)
+            .map(str::to_owned)
             .collect();
+        let weight: u128 = tests.iter().map(|t| u128::from(weight_of(t))).sum();
         Cluster {
             key,
-            branch_count: unique_branches.len(),
+            ancestors,
+            weight,
             tests,
         }
     }
 
+    fn push_oversized(
+        prefix: &str,
+        own: Vec<Value>,
+        w_cap: u128,
+        split_individually: bool,
+        weight_of: &dyn Fn(&Value) -> u64,
+        clusters: &mut Vec<Cluster>,
+    ) {
+        if split_individually {
+            for (idx, test) in own.into_iter().enumerate() {
+                let name = test["name"].as_str().unwrap_or("");
+                clusters.push(make_cluster(
+                    format!("{prefix}:{name}#{idx}"),
+                    vec![test],
+                    weight_of,
+                ));
+            }
+            return;
+        }
+        let mut chunk = Vec::new();
+        let mut chunk_weight = 0u128;
+        let mut chunk_idx = 0usize;
+        for test in own {
+            let tw = u128::from(weight_of(&test));
+            if !chunk.is_empty() && chunk_weight + tw > w_cap {
+                clusters.push(make_cluster(
+                    format!("{prefix}#{chunk_idx}"),
+                    chunk,
+                    weight_of,
+                ));
+                chunk = Vec::new();
+                chunk_weight = 0;
+                chunk_idx += 1;
+            }
+            chunk_weight += tw;
+            chunk.push(test);
+        }
+        if !chunk.is_empty() {
+            clusters.push(make_cluster(
+                format!("{prefix}#{chunk_idx}"),
+                chunk,
+                weight_of,
+            ));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn partition_branch(
         branch: &str,
         direct_tests: &mut BTreeMap<Option<String>, Vec<Value>>,
         children: &BTreeMap<String, BTreeSet<String>>,
-        cap: usize,
+        w_cap: u128,
+        split_individually: bool,
+        weight_of: &dyn Fn(&Value) -> u64,
         clusters: &mut Vec<Cluster>,
     ) {
-        let total_in_subtree = count_subtree(branch, direct_tests, children);
+        let total_in_subtree = weight_subtree(branch, direct_tests, children, weight_of);
         if total_in_subtree == 0 {
             return;
         }
-        if total_in_subtree <= cap {
+        if total_in_subtree <= w_cap {
             let group = collect_subtree(branch, direct_tests, children);
-            clusters.push(make_cluster(format!("branch:{branch}"), group));
+            clusters.push(make_cluster(format!("branch:{branch}"), group, weight_of));
             return;
         }
-        let mut own = direct_tests
+        let own = direct_tests
             .remove(&Some(branch.to_owned()))
             .unwrap_or_default();
-        let mut chunk_idx = 0usize;
-        while !own.is_empty() {
-            let take = own.len().min(cap);
-            let chunk: Vec<Value> = own.drain(..take).collect();
-            clusters.push(make_cluster(format!("branch:{branch}#{chunk_idx}"), chunk));
-            chunk_idx += 1;
+        if !own.is_empty() {
+            push_oversized(
+                &format!("branch:{branch}"),
+                own,
+                w_cap,
+                split_individually,
+                weight_of,
+                clusters,
+            );
         }
         if let Some(child_names) = children.get(branch) {
             for child in child_names {
-                partition_branch(child, direct_tests, children, cap, clusters);
+                partition_branch(
+                    child,
+                    direct_tests,
+                    children,
+                    w_cap,
+                    split_individually,
+                    weight_of,
+                    clusters,
+                );
             }
         }
     }
 
     let mut clusters = Vec::new();
-    if let Some(mut unbranched) = direct_tests.remove(&None) {
-        let mut chunk_idx = 0usize;
-        while !unbranched.is_empty() {
-            let take = unbranched.len().min(cap);
-            let chunk: Vec<Value> = unbranched.drain(..take).collect();
-            clusters.push(make_cluster(format!("root#{chunk_idx}"), chunk));
-            chunk_idx += 1;
-        }
+    if let Some(unbranched) = direct_tests.remove(&None) {
+        push_oversized(
+            "root",
+            unbranched,
+            w_cap,
+            split_individually,
+            &weight_of,
+            &mut clusters,
+        );
     }
     for root in &roots {
-        partition_branch(root, &mut direct_tests, &children, cap, &mut clusters);
+        partition_branch(
+            root,
+            &mut direct_tests,
+            &children,
+            w_cap,
+            split_individually,
+            &weight_of,
+            &mut clusters,
+        );
     }
 
     clusters.sort_by(|a, b| {
-        b.tests
-            .len()
-            .cmp(&a.tests.len())
-            .then_with(|| b.branch_count.cmp(&a.branch_count))
+        b.weight
+            .cmp(&a.weight)
+            .then_with(|| b.ancestors.len().cmp(&a.ancestors.len()))
             .then_with(|| a.key.cmp(&b.key))
     });
 
-    let mut shards: Vec<(usize, BTreeSet<String>, Vec<Value>)> = (0..total)
+    let mut shards: Vec<(u128, BTreeSet<String>, Vec<Value>)> = (0..total)
         .map(|_| (0, BTreeSet::new(), Vec::new()))
         .collect();
     for cluster in clusters {
         let target = shards
             .iter()
             .enumerate()
-            .min_by_key(|(i, (count, branches, _))| (*count, branches.len(), *i))
+            .min_by_key(|(i, (load, branches, _))| {
+                let new_ancestors = cluster.ancestors.difference(branches).count();
+                (*load, new_ancestors, branches.len(), *i)
+            })
             .map(|(i, _)| i)
             .expect("total >= 1");
         let slot = &mut shards[target];
-        slot.0 += cluster.tests.len();
-        for t in &cluster.tests {
-            if let Some(ancestors) = t["ancestors"].as_array() {
-                for a in ancestors.iter().filter_map(Value::as_str) {
-                    slot.1.insert(a.to_owned());
-                }
-            }
-        }
+        slot.0 = slot.0.saturating_add(cluster.weight);
+        slot.1.extend(cluster.ancestors);
         slot.2.extend(cluster.tests);
     }
 
@@ -581,6 +726,7 @@ struct CompileInput {
     check_operations: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile(
     root: &Path,
     input: CompileInput,
@@ -590,6 +736,7 @@ fn compile(
     test_filter: Option<&str>,
     device_filter: Option<&str>,
     shard: Option<(usize, usize)>,
+    shard_weights: Option<&std::collections::BTreeMap<String, u64>>,
     timings: bool,
 ) -> Result<Value> {
     if let Some(device) = device_filter
@@ -823,7 +970,7 @@ fn compile(
         vocab.check_operations(&used)?;
     }
     if let Some((index, total)) = shard {
-        tests = select_shard(tests, index, total);
+        tests = select_shard_with_weights(tests, index, total, shard_weights);
     }
     if timings {
         eprintln!(
@@ -915,6 +1062,7 @@ fn run_cache_key(
     test_filter: Option<&str>,
     device_filter: Option<&str>,
     shard: Option<(usize, usize)>,
+    shard_weights_raw: Option<&[u8]>,
 ) -> Result<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -922,6 +1070,7 @@ fn run_cache_key(
     test_filter.hash(&mut hash);
     device_filter.hash(&mut hash);
     shard.hash(&mut hash);
+    shard_weights_raw.hash(&mut hash);
     for compiler_source in [
         include_str!("main.rs"),
         include_str!("language.rs"),
@@ -984,7 +1133,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             "--payload" | "--output" | "--browser" | "--cache" if command == "guest" => {}
             "--runtime" if command == "init" => {}
             "--used-by" if command == "vocabulary" => {}
-            "--affected" | "--test" | "-t" | "--device" | "--shard"
+            "--affected" | "--test" | "-t" | "--device" | "--shard" | "--shard-weights"
                 if matches!(command, "run" | "check" | "compile" | "explain") => {}
             other if other.starts_with('-') => bail!("unexpected option {other} for {command}"),
             path => {
@@ -1014,6 +1163,20 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     let test_filter = option("--test");
     let device_filter = option("--device");
     let shard = option("--shard").map(parse_shard).transpose()?;
+    let shard_weights_path = option("--shard-weights").map(PathBuf::from);
+    if shard_weights_path.is_some() && shard.is_none() {
+        bail!("--shard-weights requires --shard INDEX/TOTAL");
+    }
+    let (shard_weights, shard_weights_raw) = if let Some(path) = &shard_weights_path {
+        let resolved = fs::canonicalize(path)
+            .with_context(|| format!("could not open --shard-weights {}", path.display()))?;
+        let raw = fs::read(&resolved)
+            .with_context(|| format!("could not read --shard-weights {}", path.display()))?;
+        let parsed = parse_shard_weights(&resolved)?;
+        (Some(parsed), Some(raw))
+    } else {
+        (None, None)
+    };
     let record = flags.contains("--record");
     let record_all = flags.contains("--record-all");
     let live = flags.contains("--live");
@@ -1053,7 +1216,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             "pinball <init|check|compile|run|vocabulary|explain|fmt|branch|cache|guest|doctor|version> [path or query] [--root DIR] [--json]"
         );
         println!(
-            "Selection options: --test/-t FILTER, --device NAME, --affected ID, --shard INDEX/TOTAL"
+            "Selection options: --test/-t FILTER, --device NAME, --affected ID, --shard INDEX/TOTAL [--shard-weights PATH]"
         );
         println!("Mock options (run): --record [--record-all], --live");
         println!(
@@ -1442,6 +1605,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             test_filter,
             device_filter,
             shard,
+            shard_weights_raw.as_deref(),
         )?;
         let output = base.join(&key);
         if !flags.contains("--timings")
@@ -1487,6 +1651,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         test_filter,
         device_filter,
         shard,
+        shard_weights.as_ref(),
         flags.contains("--timings"),
     )?;
     drop(_compile_span);
@@ -2078,5 +2243,185 @@ mod tests {
         assert_eq!(run(&["--version".into()], false).unwrap(), 0);
         assert_eq!(run(&["-V".into()], false).unwrap(), 0);
         assert_eq!(run(&["version".into()], true).unwrap(), 0);
+    }
+
+    #[test]
+    fn shard_weights_parsing_and_weighted_distribution() {
+        let dir = temp_dir("shard-weights");
+        let valid = dir.join("weights.json");
+        fs::write(&valid, r#"{"heavy": 9000.4, "medium": 3000, "light": 500}"#).unwrap();
+        let parsed = parse_shard_weights(&valid).unwrap();
+        assert_eq!(parsed["heavy"], 9000);
+        assert_eq!(parsed["medium"], 3000);
+        assert_eq!(parsed["light"], 500);
+
+        for (label, body) in [
+            ("array", "[1, 2, 3]"),
+            ("zero", r#"{"a": 0}"#),
+            ("neg", r#"{"a": -10}"#),
+            ("string", r#"{"a": "100"}"#),
+            ("bool", r#"{"a": true}"#),
+        ] {
+            let bad = dir.join(format!("bad-{label}.json"));
+            fs::write(&bad, body).unwrap();
+            assert!(
+                parse_shard_weights(&bad).is_err(),
+                "expected error for {label}"
+            );
+        }
+
+        let mk_env = |name: &str, parent: &str, envs: usize| {
+            let env_list: Vec<Value> = (0..envs)
+                .map(|i| json!({"device": format!("dev-{i}")}))
+                .collect();
+            json!({
+                "name": name,
+                "parent": parent,
+                "ancestors": ["Root", parent],
+                "environments": env_list,
+            })
+        };
+
+        // Execution-count weighting balances dual-device vs single-device scenarios.
+        let mixed = vec![
+            mk_env("b1-a", "B1", 2),
+            mk_env("b1-b", "B1", 2),
+            mk_env("b1-c", "B1", 2),
+            mk_env("b2-a", "B2", 1),
+            mk_env("b2-b", "B2", 1),
+            mk_env("b2-c", "B2", 1),
+        ];
+        let exec_count = |list: &[Value]| -> usize {
+            list.iter()
+                .map(|t| t["environments"].as_array().unwrap().len())
+                .sum()
+        };
+        let e1 = select_shard_with_weights(mixed.clone(), 1, 2, None);
+        let e2 = select_shard_with_weights(mixed, 2, 2, None);
+        let diff = exec_count(&e1).abs_diff(exec_count(&e2));
+        assert!(
+            diff <= 2,
+            "expected balanced execs, got {} vs {}",
+            exec_count(&e1),
+            exec_count(&e2)
+        );
+
+        // Duration-weighted sharding splits an oversized branch so heavy scenarios spread evenly.
+        let skewed = vec![
+            mk_env("slow-1", "Shared", 1),
+            mk_env("slow-2", "Shared", 1),
+            mk_env("slow-3", "Shared", 1),
+            mk_env("fast-1", "Shared", 1),
+            mk_env("fast-2", "Shared", 1),
+            mk_env("fast-3", "Shared", 1),
+            mk_env("missing-1", "Shared", 2),
+        ];
+        let mut weights = std::collections::BTreeMap::new();
+        weights.insert("slow-1".into(), 10_000);
+        weights.insert("slow-2".into(), 10_000);
+        weights.insert("slow-3".into(), 10_000);
+        weights.insert("fast-1".into(), 1_000);
+        weights.insert("fast-2".into(), 1_000);
+        weights.insert("fast-3".into(), 1_000);
+        // Median per-env is 10_000, so missing-1 (2 envs) gets 20_000 fallback.
+        let mut seen = Vec::new();
+        let mut totals = Vec::new();
+        for idx in 1..=3 {
+            let part = select_shard_with_weights(skewed.clone(), idx, 3, Some(&weights));
+            let load: u64 = part
+                .iter()
+                .map(|t| {
+                    let n = t["name"].as_str().unwrap();
+                    weights.get(n).copied().unwrap_or(20_000)
+                })
+                .sum();
+            totals.push(load);
+            seen.extend(
+                part.into_iter()
+                    .map(|t| t["name"].as_str().unwrap().to_owned()),
+            );
+        }
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                "fast-1",
+                "fast-2",
+                "fast-3",
+                "missing-1",
+                "slow-1",
+                "slow-2",
+                "slow-3"
+            ]
+        );
+        let max_load = *totals.iter().max().unwrap();
+        let min_load = *totals.iter().min().unwrap();
+        assert!(
+            max_load <= 20_000 && min_load >= 11_000,
+            "expected balanced weighted totals, got {totals:?}"
+        );
+
+        // Subtree affinity tie-break: when loads match, prefer shard that already holds ancestor.
+        let affinity_tests = vec![
+            json!({"name": "a1", "parent": "A", "ancestors": ["SharedRoot", "A"], "environments": [{"device": "d"}]}),
+            json!({"name": "a2", "parent": "A", "ancestors": ["SharedRoot", "A"], "environments": [{"device": "d"}]}),
+            json!({"name": "b1", "parent": "B", "ancestors": ["OtherRoot", "B"], "environments": [{"device": "d"}]}),
+            json!({"name": "b2", "parent": "B", "ancestors": ["OtherRoot", "B"], "environments": [{"device": "d"}]}),
+            json!({"name": "c1", "parent": "C", "ancestors": ["SharedRoot", "C"], "environments": [{"device": "d"}]}),
+        ];
+        let s1: Vec<String> = select_shard_with_weights(affinity_tests.clone(), 1, 2, None)
+            .into_iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        let s2: Vec<String> = select_shard_with_weights(affinity_tests, 2, 2, None)
+            .into_iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            s1.contains(&"a1".into()),
+            s1.contains(&"c1".into()),
+            "s1={s1:?} s2={s2:?}"
+        );
+
+        // Cache key changes when --shard-weights bytes change.
+        let proj = dir.join("proj");
+        fs::create_dir_all(proj.join("tests")).unwrap();
+        fs::create_dir_all(proj.join("semantics")).unwrap();
+        let tfile = proj.join("tests/sample.pinball");
+        fs::write(&tfile, "").unwrap();
+        let k_none = run_cache_key(
+            &proj,
+            std::slice::from_ref(&tfile),
+            None,
+            None,
+            None,
+            Some((1, 2)),
+            None,
+        )
+        .unwrap();
+        let k_a = run_cache_key(
+            &proj,
+            std::slice::from_ref(&tfile),
+            None,
+            None,
+            None,
+            Some((1, 2)),
+            Some(br#"{"x":10}"#),
+        )
+        .unwrap();
+        let k_b = run_cache_key(
+            &proj,
+            std::slice::from_ref(&tfile),
+            None,
+            None,
+            None,
+            Some((1, 2)),
+            Some(br#"{"x":20}"#),
+        )
+        .unwrap();
+        assert_ne!(k_none, k_a);
+        assert_ne!(k_a, k_b);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
