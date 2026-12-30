@@ -1,0 +1,1103 @@
+{
+  "config": {
+    "samples": 5,
+    "http_latency_ms": 5,
+    "browser": true,
+    "counts": [
+      1,
+      5,
+      10,
+      25,
+      50,
+      100,
+      250
+    ],
+    "node_version": "v24.15.0"
+  },
+  "http_distinct": {
+    "1": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 5.92,
+        "median_ms": 6.5,
+        "p95_ms": 6.81,
+        "max_ms": 7.09
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.27,
+        "median_ms": 6.33,
+        "p95_ms": 6.37,
+        "max_ms": 6.39
+      },
+      "speedup": 1.03,
+      "concurrent_ms_per_check": 6.33
+    },
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 29.22,
+        "median_ms": 29.96,
+        "p95_ms": 30.21,
+        "max_ms": 33.26
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.57,
+        "median_ms": 6.63,
+        "p95_ms": 6.71,
+        "max_ms": 6.72
+      },
+      "speedup": 4.52,
+      "concurrent_ms_per_check": 1.33
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 58.88,
+        "median_ms": 59.37,
+        "p95_ms": 59.46,
+        "max_ms": 59.69
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.99,
+        "median_ms": 7.02,
+        "p95_ms": 7.35,
+        "max_ms": 7.61
+      },
+      "speedup": 8.46,
+      "concurrent_ms_per_check": 0.7
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 143.06,
+        "median_ms": 144.11,
+        "p95_ms": 144.41,
+        "max_ms": 146.35
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 7.67,
+        "median_ms": 8.19,
+        "p95_ms": 8.25,
+        "max_ms": 8.45
+      },
+      "speedup": 17.6,
+      "concurrent_ms_per_check": 0.33
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 281.12,
+        "median_ms": 287.6,
+        "p95_ms": 289.16,
+        "max_ms": 291.54
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 9.67,
+        "median_ms": 10.27,
+        "p95_ms": 10.34,
+        "max_ms": 10.69
+      },
+      "speedup": 28,
+      "concurrent_ms_per_check": 0.21
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 564.23,
+        "median_ms": 570.92,
+        "p95_ms": 576.43,
+        "max_ms": 582.08
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 18.56,
+        "median_ms": 20.57,
+        "p95_ms": 20.81,
+        "max_ms": 46.58
+      },
+      "speedup": 27.75,
+      "concurrent_ms_per_check": 0.21
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 1396.62,
+        "median_ms": 1411.51,
+        "p95_ms": 1415.17,
+        "max_ms": 1419.12
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 41.31,
+        "median_ms": 43.95,
+        "p95_ms": 45.28,
+        "max_ms": 57.81
+      },
+      "speedup": 32.12,
+      "concurrent_ms_per_check": 0.18
+    }
+  },
+  "http_mixed_state": {
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 30.01,
+        "median_ms": 30.18,
+        "p95_ms": 30.19,
+        "max_ms": 30.26
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 11.37,
+        "median_ms": 12.5,
+        "p95_ms": 12.61,
+        "max_ms": 12.66
+      },
+      "speedup": 2.41,
+      "concurrent_ms_per_check": 2.5,
+      "pr20_three_wave": {
+        "samples": 5,
+        "min_ms": 18.38,
+        "median_ms": 18.53,
+        "p95_ms": 18.6,
+        "max_ms": 20.08
+      },
+      "speedup_vs_pr20": 1.48
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 57.17,
+        "median_ms": 58.73,
+        "p95_ms": 59.09,
+        "max_ms": 59.5
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 12.75,
+        "median_ms": 13.01,
+        "p95_ms": 13.11,
+        "max_ms": 13.27
+      },
+      "speedup": 4.51,
+      "concurrent_ms_per_check": 1.3,
+      "pr20_three_wave": {
+        "samples": 5,
+        "min_ms": 17.82,
+        "median_ms": 18.04,
+        "p95_ms": 18.47,
+        "max_ms": 18.74
+      },
+      "speedup_vs_pr20": 1.39
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 143.96,
+        "median_ms": 148.95,
+        "p95_ms": 149.12,
+        "max_ms": 149.28
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 14.04,
+        "median_ms": 15.22,
+        "p95_ms": 15.22,
+        "max_ms": 15.65
+      },
+      "speedup": 9.79,
+      "concurrent_ms_per_check": 0.61,
+      "pr20_three_wave": {
+        "samples": 5,
+        "min_ms": 19.43,
+        "median_ms": 20.35,
+        "p95_ms": 20.45,
+        "max_ms": 23
+      },
+      "speedup_vs_pr20": 1.34
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 280.63,
+        "median_ms": 290.57,
+        "p95_ms": 294.03,
+        "max_ms": 294.7
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 17.43,
+        "median_ms": 18.95,
+        "p95_ms": 19.09,
+        "max_ms": 19.69
+      },
+      "speedup": 15.33,
+      "concurrent_ms_per_check": 0.38,
+      "pr20_three_wave": {
+        "samples": 5,
+        "min_ms": 18.95,
+        "median_ms": 22.47,
+        "p95_ms": 22.51,
+        "max_ms": 23.36
+      },
+      "speedup_vs_pr20": 1.19
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 559.97,
+        "median_ms": 566.62,
+        "p95_ms": 571.13,
+        "max_ms": 575
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 28.82,
+        "median_ms": 30.56,
+        "p95_ms": 31.27,
+        "max_ms": 33.86
+      },
+      "speedup": 18.54,
+      "concurrent_ms_per_check": 0.31,
+      "pr20_three_wave": {
+        "samples": 5,
+        "min_ms": 32.56,
+        "median_ms": 34.61,
+        "p95_ms": 35.59,
+        "max_ms": 36.38
+      },
+      "speedup_vs_pr20": 1.13
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 1406.31,
+        "median_ms": 1441.6,
+        "p95_ms": 1457.1,
+        "max_ms": 1461.95
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 61.07,
+        "median_ms": 62.59,
+        "p95_ms": 62.99,
+        "max_ms": 66.01
+      },
+      "speedup": 23.03,
+      "concurrent_ms_per_check": 0.25,
+      "pr20_three_wave": {
+        "samples": 5,
+        "min_ms": 57.34,
+        "median_ms": 59.98,
+        "p95_ms": 60.07,
+        "max_ms": 65.37
+      },
+      "speedup_vs_pr20": 0.96
+    }
+  },
+  "http_nested_state": {
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 27.17,
+        "median_ms": 30.48,
+        "p95_ms": 30.49,
+        "max_ms": 31.05
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.69,
+        "median_ms": 6.72,
+        "p95_ms": 6.78,
+        "max_ms": 6.88
+      },
+      "speedup": 4.54,
+      "concurrent_ms_per_check": 1.34
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 59.03,
+        "median_ms": 59.59,
+        "p95_ms": 60.8,
+        "max_ms": 61.34
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.81,
+        "median_ms": 7.54,
+        "p95_ms": 7.85,
+        "max_ms": 8.01
+      },
+      "speedup": 7.9,
+      "concurrent_ms_per_check": 0.75
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 139.45,
+        "median_ms": 144.13,
+        "p95_ms": 144.84,
+        "max_ms": 146.85
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 8.9,
+        "median_ms": 9.93,
+        "p95_ms": 10.14,
+        "max_ms": 10.49
+      },
+      "speedup": 14.51,
+      "concurrent_ms_per_check": 0.4
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 279.28,
+        "median_ms": 290.56,
+        "p95_ms": 295.27,
+        "max_ms": 298.03
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 11.62,
+        "median_ms": 12.61,
+        "p95_ms": 13.12,
+        "max_ms": 13.88
+      },
+      "speedup": 23.04,
+      "concurrent_ms_per_check": 0.25
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 564.61,
+        "median_ms": 575.08,
+        "p95_ms": 577.1,
+        "max_ms": 579.02
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 23.53,
+        "median_ms": 25.38,
+        "p95_ms": 28.99,
+        "max_ms": 30.02
+      },
+      "speedup": 22.66,
+      "concurrent_ms_per_check": 0.25
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 1391.86,
+        "median_ms": 1406.67,
+        "p95_ms": 1443.12,
+        "max_ms": 1445.08
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 53.06,
+        "median_ms": 54.17,
+        "p95_ms": 54.9,
+        "max_ms": 58.33
+      },
+      "speedup": 25.97,
+      "concurrent_ms_per_check": 0.22
+    }
+  },
+  "http_failing_immediate": {
+    "1": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 6.31,
+        "median_ms": 6.4,
+        "p95_ms": 6.41,
+        "max_ms": 6.46
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.35,
+        "median_ms": 6.38,
+        "p95_ms": 6.4,
+        "max_ms": 6.44
+      },
+      "speedup": 1,
+      "concurrent_ms_per_check": 6.38
+    },
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 6.05,
+        "median_ms": 6.08,
+        "p95_ms": 6.08,
+        "max_ms": 6.25
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 7.12,
+        "median_ms": 7.24,
+        "p95_ms": 7.34,
+        "max_ms": 7.38
+      },
+      "speedup": 0.84,
+      "concurrent_ms_per_check": 1.45
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 6.04,
+        "median_ms": 6.1,
+        "p95_ms": 6.13,
+        "max_ms": 6.15
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 7.15,
+        "median_ms": 7.86,
+        "p95_ms": 7.91,
+        "max_ms": 8.28
+      },
+      "speedup": 0.78,
+      "concurrent_ms_per_check": 0.79
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 4.98,
+        "median_ms": 6.12,
+        "p95_ms": 6.14,
+        "max_ms": 6.15
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 9.95,
+        "median_ms": 11.13,
+        "p95_ms": 11.16,
+        "max_ms": 11.19
+      },
+      "speedup": 0.55,
+      "concurrent_ms_per_check": 0.45
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 5.09,
+        "median_ms": 5.39,
+        "p95_ms": 6.27,
+        "max_ms": 7
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 15.03,
+        "median_ms": 16.49,
+        "p95_ms": 16.59,
+        "max_ms": 16.82
+      },
+      "speedup": 0.33,
+      "concurrent_ms_per_check": 0.33
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 5.59,
+        "median_ms": 6.64,
+        "p95_ms": 7.38,
+        "max_ms": 7.57
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 28.84,
+        "median_ms": 31.73,
+        "p95_ms": 32.26,
+        "max_ms": 33.08
+      },
+      "speedup": 0.21,
+      "concurrent_ms_per_check": 0.32
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 6.78,
+        "median_ms": 7.62,
+        "p95_ms": 7.65,
+        "max_ms": 7.9
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 64.47,
+        "median_ms": 73.68,
+        "p95_ms": 75.84,
+        "max_ms": 75.95
+      },
+      "speedup": 0.1,
+      "concurrent_ms_per_check": 0.29
+    }
+  },
+  "http_failing_polled": {
+    "1": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 122.09,
+        "median_ms": 123.18,
+        "p95_ms": 123.29,
+        "max_ms": 123.63
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 121.79,
+        "median_ms": 123.92,
+        "p95_ms": 124.41,
+        "max_ms": 124.82
+      },
+      "speedup": 0.99,
+      "concurrent_ms_per_check": 123.92
+    },
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 609.84,
+        "median_ms": 613.48,
+        "p95_ms": 615.03,
+        "max_ms": 616.85
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 123.05,
+        "median_ms": 125.45,
+        "p95_ms": 126.52,
+        "max_ms": 128.73
+      },
+      "speedup": 4.89,
+      "concurrent_ms_per_check": 25.09
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 1223.18,
+        "median_ms": 1231.8,
+        "p95_ms": 1232,
+        "max_ms": 1234.44
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 122.13,
+        "median_ms": 123.95,
+        "p95_ms": 125.15,
+        "max_ms": 125.62
+      },
+      "speedup": 9.94,
+      "concurrent_ms_per_check": 12.39
+    },
+    "25": {
+      "sequential": null,
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 123.86,
+        "median_ms": 125.33,
+        "p95_ms": 125.46,
+        "max_ms": 126.3
+      },
+      "note": "Sequential skipped above n=10 (would exceed ~3-6s per sample)",
+      "concurrent_ms_per_check": 5.01
+    },
+    "50": {
+      "sequential": null,
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 127.11,
+        "median_ms": 128.48,
+        "p95_ms": 128.78,
+        "max_ms": 129.43
+      },
+      "note": "Sequential skipped above n=10 (would exceed ~3-6s per sample)",
+      "concurrent_ms_per_check": 2.57
+    }
+  },
+  "browser_visible_role": {
+    "1": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 1.59,
+        "median_ms": 1.85,
+        "p95_ms": 2.41,
+        "max_ms": 6.84
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 1.36,
+        "median_ms": 1.48,
+        "p95_ms": 1.78,
+        "max_ms": 1.82
+      },
+      "speedup": 1.25,
+      "concurrent_ms_per_check": 1.48
+    },
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 5.84,
+        "median_ms": 7.85,
+        "p95_ms": 8.57,
+        "max_ms": 10.21
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 3.44,
+        "median_ms": 3.96,
+        "p95_ms": 4.43,
+        "max_ms": 5.65
+      },
+      "speedup": 1.98,
+      "concurrent_ms_per_check": 0.79
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 9.89,
+        "median_ms": 12.49,
+        "p95_ms": 13.37,
+        "max_ms": 21.17
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.61,
+        "median_ms": 6.99,
+        "p95_ms": 7.45,
+        "max_ms": 8.03
+      },
+      "speedup": 1.79,
+      "concurrent_ms_per_check": 0.7
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 20.22,
+        "median_ms": 21.05,
+        "p95_ms": 22.03,
+        "max_ms": 22.43
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 14.65,
+        "median_ms": 14.87,
+        "p95_ms": 14.97,
+        "max_ms": 15.09
+      },
+      "speedup": 1.42,
+      "concurrent_ms_per_check": 0.59
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 39.3,
+        "median_ms": 40.49,
+        "p95_ms": 40.68,
+        "max_ms": 40.74
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 29.11,
+        "median_ms": 30.3,
+        "p95_ms": 32.43,
+        "max_ms": 35.26
+      },
+      "speedup": 1.34,
+      "concurrent_ms_per_check": 0.61
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 81.34,
+        "median_ms": 84.48,
+        "p95_ms": 86.89,
+        "max_ms": 106.57
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 59.42,
+        "median_ms": 59.76,
+        "p95_ms": 61.07,
+        "max_ms": 65.34
+      },
+      "speedup": 1.41,
+      "concurrent_ms_per_check": 0.6
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 206.03,
+        "median_ms": 208.86,
+        "p95_ms": 208.98,
+        "max_ms": 209.95
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 144.49,
+        "median_ms": 149.4,
+        "p95_ms": 150.23,
+        "max_ms": 155.96
+      },
+      "speedup": 1.4,
+      "concurrent_ms_per_check": 0.6
+    }
+  },
+  "browser_visible_testid": {
+    "1": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 0.66,
+        "median_ms": 0.72,
+        "p95_ms": 0.73,
+        "max_ms": 0.77
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 0.6,
+        "median_ms": 0.66,
+        "p95_ms": 0.68,
+        "max_ms": 0.69
+      },
+      "speedup": 1.09,
+      "concurrent_ms_per_check": 0.66
+    },
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 2.27,
+        "median_ms": 2.41,
+        "p95_ms": 2.42,
+        "max_ms": 2.55
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 1.37,
+        "median_ms": 1.48,
+        "p95_ms": 1.5,
+        "max_ms": 2.16
+      },
+      "speedup": 1.63,
+      "concurrent_ms_per_check": 0.3
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 4.88,
+        "median_ms": 6.26,
+        "p95_ms": 8.73,
+        "max_ms": 9.04
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 2.61,
+        "median_ms": 2.96,
+        "p95_ms": 3.32,
+        "max_ms": 3.39
+      },
+      "speedup": 2.11,
+      "concurrent_ms_per_check": 0.3
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 11.35,
+        "median_ms": 11.4,
+        "p95_ms": 12.15,
+        "max_ms": 12.22
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 6.16,
+        "median_ms": 6.57,
+        "p95_ms": 6.59,
+        "max_ms": 7.84
+      },
+      "speedup": 1.74,
+      "concurrent_ms_per_check": 0.26
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 22.37,
+        "median_ms": 22.75,
+        "p95_ms": 22.93,
+        "max_ms": 32.16
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 12.42,
+        "median_ms": 12.8,
+        "p95_ms": 13.6,
+        "max_ms": 14.59
+      },
+      "speedup": 1.78,
+      "concurrent_ms_per_check": 0.26
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 45.17,
+        "median_ms": 45.67,
+        "p95_ms": 48.86,
+        "max_ms": 51.97
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 26.18,
+        "median_ms": 26.57,
+        "p95_ms": 27.45,
+        "max_ms": 27.49
+      },
+      "speedup": 1.72,
+      "concurrent_ms_per_check": 0.27
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 111.9,
+        "median_ms": 112.4,
+        "p95_ms": 113.28,
+        "max_ms": 119.02
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 64.48,
+        "median_ms": 65.67,
+        "p95_ms": 68.83,
+        "max_ms": 69.78
+      },
+      "speedup": 1.71,
+      "concurrent_ms_per_check": 0.26
+    }
+  },
+  "browser_mixed_state": {
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 2.01,
+        "median_ms": 2.05,
+        "p95_ms": 2.15,
+        "max_ms": 2.19
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 1.63,
+        "median_ms": 1.76,
+        "p95_ms": 1.77,
+        "max_ms": 1.77
+      },
+      "speedup": 1.16,
+      "concurrent_ms_per_check": 0.35
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 4.37,
+        "median_ms": 4.66,
+        "p95_ms": 4.8,
+        "max_ms": 4.8
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 3.07,
+        "median_ms": 3.28,
+        "p95_ms": 3.28,
+        "max_ms": 4.25
+      },
+      "speedup": 1.42,
+      "concurrent_ms_per_check": 0.33
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 11.07,
+        "median_ms": 11.42,
+        "p95_ms": 11.65,
+        "max_ms": 11.76
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 9.1,
+        "median_ms": 9.48,
+        "p95_ms": 10.03,
+        "max_ms": 10.39
+      },
+      "speedup": 1.2,
+      "concurrent_ms_per_check": 0.38
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 22.17,
+        "median_ms": 22.96,
+        "p95_ms": 23.66,
+        "max_ms": 28.48
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 17.38,
+        "median_ms": 18.62,
+        "p95_ms": 19.03,
+        "max_ms": 19.33
+      },
+      "speedup": 1.23,
+      "concurrent_ms_per_check": 0.37
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 45.76,
+        "median_ms": 47.38,
+        "p95_ms": 47.62,
+        "max_ms": 48.13
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 37.81,
+        "median_ms": 37.92,
+        "p95_ms": 38.9,
+        "max_ms": 39.41
+      },
+      "speedup": 1.25,
+      "concurrent_ms_per_check": 0.38
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 113.4,
+        "median_ms": 114.75,
+        "p95_ms": 115.31,
+        "max_ms": 125.25
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 91.78,
+        "median_ms": 93.13,
+        "p95_ms": 93.18,
+        "max_ms": 95.26
+      },
+      "speedup": 1.23,
+      "concurrent_ms_per_check": 0.37
+    }
+  },
+  "browser_nested_state": {
+    "5": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 2.3,
+        "median_ms": 2.47,
+        "p95_ms": 2.58,
+        "max_ms": 3.79
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 1.65,
+        "median_ms": 1.8,
+        "p95_ms": 1.81,
+        "max_ms": 1.89
+      },
+      "speedup": 1.37,
+      "concurrent_ms_per_check": 0.36
+    },
+    "10": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 4.38,
+        "median_ms": 4.62,
+        "p95_ms": 4.84,
+        "max_ms": 5.14
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 3.46,
+        "median_ms": 3.61,
+        "p95_ms": 3.72,
+        "max_ms": 4.63
+      },
+      "speedup": 1.28,
+      "concurrent_ms_per_check": 0.36
+    },
+    "25": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 10.93,
+        "median_ms": 11.37,
+        "p95_ms": 11.69,
+        "max_ms": 11.96
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 8.19,
+        "median_ms": 8.21,
+        "p95_ms": 9.49,
+        "max_ms": 9.64
+      },
+      "speedup": 1.38,
+      "concurrent_ms_per_check": 0.33
+    },
+    "50": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 21.76,
+        "median_ms": 22.61,
+        "p95_ms": 22.68,
+        "max_ms": 23.54
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 16.98,
+        "median_ms": 17.4,
+        "p95_ms": 17.77,
+        "max_ms": 18.78
+      },
+      "speedup": 1.3,
+      "concurrent_ms_per_check": 0.35
+    },
+    "100": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 45.29,
+        "median_ms": 46.43,
+        "p95_ms": 46.54,
+        "max_ms": 47.28
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 34.26,
+        "median_ms": 35.78,
+        "p95_ms": 36.22,
+        "max_ms": 36.54
+      },
+      "speedup": 1.3,
+      "concurrent_ms_per_check": 0.36
+    },
+    "250": {
+      "sequential": {
+        "samples": 5,
+        "min_ms": 112.07,
+        "median_ms": 112.93,
+        "p95_ms": 114.2,
+        "max_ms": 114.23
+      },
+      "concurrent": {
+        "samples": 5,
+        "min_ms": 86.64,
+        "median_ms": 87.53,
+        "p95_ms": 89.22,
+        "max_ms": 89.8
+      },
+      "speedup": 1.29,
+      "concurrent_ms_per_check": 0.35
+    }
+  },
+  "totals": {
+    "sum_sequential_median_ms": 10548.27,
+    "sum_concurrent_median_ms": 1601.96,
+    "aggregate_speedup": 6.58,
+    "benchmark_wall_ms": 73273.74
+  }
+}

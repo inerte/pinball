@@ -99,6 +99,17 @@ fn pattern(phrase: &str) -> Result<(Regex, Vec<String>)> {
     Ok((Regex::new(&expression)?, slots))
 }
 
+fn observation_has_timeout(def: &Definition) -> bool {
+    def.compare
+        .as_ref()
+        .and_then(|c| c.get("timeout"))
+        .is_some_and(|t| match t {
+            Value::Null | Value::Bool(false) => false,
+            Value::Number(num) => num.as_f64().is_some_and(|v| v > 0.0),
+            _ => true,
+        })
+}
+
 fn allowed(kind: &str, primitive: &str) -> bool {
     match kind {
         "setup" => matches!(
@@ -450,6 +461,18 @@ impl Vocabulary {
                         && target.def.kind == "observation");
                 if !compatible {
                     bail!("{}: capability violation calling {next}", entry.source);
+                }
+                if def.kind == "state"
+                    && target.def.kind == "observation"
+                    && observation_has_timeout(&target.def)
+                {
+                    return Err(crate::diagnostic::error(
+                        "STATE_TIMEOUT",
+                        format!(
+                            "{}: state {id} cannot call polled observation {next} (compare.timeout is not allowed inside state; wait in an expect step before state)",
+                            entry.source
+                        ),
+                    ));
                 }
                 let args = step.as_object().unwrap();
                 if !args
@@ -1200,4 +1223,140 @@ fn http_response_assertions_require_an_expected_value_and_a_valid_field() {
     ] {
         assert!(check(invalid).is_err());
     }
+}
+
+#[test]
+fn state_rejects_polled_observations_directly_and_transitively() {
+    let make_vocab = |toml_src: &str| -> Result<Vocabulary> {
+        let mut vocab = Vocabulary::default();
+        let file: File = toml::from_str(toml_src)?;
+        for item in file.operation {
+            let span = item.span();
+            let def = item.into_inner();
+            let id = def.id.clone();
+            vocab.entries.insert(
+                id,
+                Entry {
+                    def,
+                    source: Source {
+                        file: "semantics/test.toml".into(),
+                        line: 1,
+                        column: 1,
+                        start: span.start,
+                        end: span.end,
+                    },
+                    pattern: None,
+                    slots: vec![],
+                },
+            );
+        }
+        vocab.validate()?;
+        Ok(vocab)
+    };
+
+    // Direct state -> polled observation rejected with STATE_TIMEOUT.
+    let err = make_vocab(
+        r#"
+[[operation]]
+id = "polled"
+kind = "observation"
+read = { op = "browser.title" }
+compare = { equals = "Hi", timeout = 5000 }
+
+[[operation]]
+id = "page"
+kind = "state"
+checks = [{ call = "polled" }]
+"#,
+    )
+    .err()
+    .unwrap();
+    let diag = err.downcast_ref::<crate::diagnostic::Diagnostic>().unwrap();
+    assert_eq!(diag.code, "STATE_TIMEOUT");
+    assert!(diag.message.contains("polled"), "{}", diag.message);
+
+    // Transitive nested state -> child state -> polled observation rejected.
+    let err = make_vocab(
+        r#"
+[[operation]]
+id = "polled"
+kind = "observation"
+read = { op = "browser.title" }
+compare = { equals = "Hi", timeout = 1000 }
+
+[[operation]]
+id = "child"
+kind = "state"
+checks = [{ call = "polled" }]
+
+[[operation]]
+id = "parent"
+kind = "state"
+checks = [{ call = "child" }]
+"#,
+    )
+    .err()
+    .unwrap();
+    let diag = err.downcast_ref::<crate::diagnostic::Diagnostic>().unwrap();
+    assert_eq!(diag.code, "STATE_TIMEOUT");
+
+    // Parameterized compare.timeout = "{ms}" rejected inside state.
+    let err = make_vocab(
+        r#"
+[[operation]]
+id = "polled-param"
+kind = "observation"
+params = { ms = "integer" }
+read = { op = "browser.title" }
+compare = { equals = "Hi", timeout = "{ms}" }
+
+[[operation]]
+id = "page"
+kind = "state"
+params = { ms = "integer" }
+checks = [{ call = "polled-param", ms = "{ms}" }]
+"#,
+    )
+    .err()
+    .unwrap();
+    let diag = err.downcast_ref::<crate::diagnostic::Diagnostic>().unwrap();
+    assert_eq!(diag.code, "STATE_TIMEOUT");
+
+    // Transport read.timeout WITHOUT compare.timeout is allowed inside state.
+    assert!(
+        make_vocab(
+            r#"
+[[operation]]
+id = "auth"
+kind = "observation"
+read = { op = "http.read", path = "/api/me", result = "status", timeout = 10000 }
+compare = { equals = 200 }
+
+[[operation]]
+id = "signed-in"
+kind = "state"
+checks = [{ call = "auth" }]
+"#,
+        )
+        .is_ok()
+    );
+
+    // Polled observation inside action remains allowed.
+    assert!(
+        make_vocab(
+            r#"
+[[operation]]
+id = "polled"
+kind = "observation"
+read = { op = "browser.title" }
+compare = { equals = "Hi", timeout = 5000 }
+
+[[operation]]
+id = "go"
+kind = "action"
+steps = [{ op = "browser.goto", path = "/" }, { call = "polled" }]
+"#,
+        )
+        .is_ok()
+    );
 }
