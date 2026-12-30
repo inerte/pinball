@@ -1,5 +1,8 @@
 """Run all three examples, mock server, and runtime checks in Pinball-managed Linux guests."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.server
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,10 +18,20 @@ BIN = ROOT / "target/debug/pinball"
 NEGATIVE = ROOT / "validation/negative"
 
 
+def _normalize_tarinfo(info):
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    info.mode = 0o755 if (info.mode & 0o111) else 0o644
+    return info
+
+
 def pack_payload(source_files, destination):
     with tarfile.open(destination, "w") as archive:
         for path in source_files:
-            archive.add(path, arcname=path.name)
+            archive.add(path, arcname=path.name, filter=_normalize_tarinfo)
 
 
 def build_guest(payload, output, browser=None):
@@ -26,6 +39,16 @@ def build_guest(payload, output, browser=None):
     if browser is not None:
         cmd += ["--browser", browser]
     subprocess.run(cmd, check=True)
+
+
+def prepare_guest(suite_name, bundle, project, guest_cache=None, browser=None):
+    if guest_cache is not None:
+        guest_cache.mkdir(parents=True, exist_ok=True)
+        target = guest_cache / suite_name
+        build_guest(bundle, target, browser=browser)
+        (project / "guest").symlink_to(target, target_is_directory=True)
+    else:
+        build_guest(bundle, project / "guest", browser=browser)
 
 
 def run_cli(project, *args, code=0, env=None):
@@ -36,7 +59,7 @@ def run_cli(project, *args, code=0, env=None):
         cmd += [*args[:idx], "--root", project, *args[idx:]]
     else:
         cmd += [*args, "--root", project]
-    result = subprocess.run(cmd, text=True, capture_output=True, env=os.environ | (env or {}))
+    result = subprocess.run(cmd, text=True, capture_output=True, env=dict(os.environ, **(env or {})))
     elapsed = time.monotonic() - started
     assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
     return elapsed, result.stdout + result.stderr
@@ -54,7 +77,7 @@ def copy_example(name, destination):
     return example
 
 
-def check_branching(scratch):
+def check_branching(scratch, guest_cache=None):
     project = scratch / "branching"
     project.mkdir()
     example = copy_example("branching", project)
@@ -73,7 +96,7 @@ def check_branching(scratch):
     (payload / "app.mjs").write_text(app_text)
     bundle = project / "app.tar"
     pack_payload(sorted(payload.iterdir()), bundle)
-    build_guest(bundle, project / "guest")
+    prepare_guest("branching", bundle, project, guest_cache=guest_cache)
     (project / "pinball.toml").write_text(
         '[matrix]\ndevice = ["Desktop Chrome"]\n'
         '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\n'
@@ -248,7 +271,7 @@ expect The uploaded file summary is "sample.png:image/png:{len(sample_bytes)}"
     assert "Restore cached branch Memory created" in titles, titles
     assert not any(title.startswith("Create snapshot") for title in titles), titles
 
-    # Navigation error sanitization (strip query and fragment).
+    # Navigation error sanitization (strip query and fragment) and assertion failure screenshot artifact.
     (project / "semantics/navigation.toml").write_text("""
 [[operation]]
 id = "unsafe-port-navigation"
@@ -256,22 +279,25 @@ kind = "action"
 phrase = "Navigate to the unavailable page"
 steps = [{ op = "browser.goto", path = "http://127.0.0.1:1/example?token=remove-me#hidden" }]
 """)
-    (project / "tests/navigation.pinball").write_text('test "Navigation diagnostics"\ndo Navigate to the unavailable page\n')
-    _, failed_nav = run_cli(project, "run", "tests/navigation.pinball", "--json", code=1)
-    assert "ERR_UNSAFE_PORT" in failed_nav and "browser.goto failed" in failed_nav, failed_nav
-    assert "remove-me" not in failed_nav and "#hidden" not in failed_nav, failed_nav
-
-    # Assertion failure screenshot attachment when --unsafe-artifacts is passed.
-    (project / "tests/failing.pinball").write_text(
-        'test "Intentional failure"\nfrom "Memory created"\nexpect The saved memory is "Wrong"\n'
+    (project / "tests/diagnostics.pinball").write_text(
+        'test "Navigation diagnostics"\n'
+        'do Navigate to the unavailable page\n\n'
+        'test "Intentional failure"\n'
+        'from "Memory created"\n'
+        'expect The saved memory is "Wrong"\n'
     )
-    _, failed_out = run_cli(project, "run", "tests/failing.pinball", "--unsafe-artifacts", "--json", code=1)
-    failed_test = next(e for e in events(failed_out) if e.get("type") == "test")
+    _, failed_out = run_cli(project, "run", "tests/diagnostics.pinball", "--unsafe-artifacts", "--json", "--", "--workers=2", code=1)
+    diag_tests = {e["title"]: e for e in events(failed_out) if e.get("type") == "test"}
+    assert len(diag_tests) == 2 and all(e["status"] != "passed" for e in diag_tests.values()), diag_tests
+    nav_text = json.dumps(diag_tests["Navigation diagnostics"])
+    assert "ERR_UNSAFE_PORT" in nav_text and "browser.goto failed" in nav_text, nav_text
+    assert "remove-me" not in nav_text and "#hidden" not in nav_text, nav_text
+    failed_test = diag_tests["Intentional failure"]
     assert any(path.endswith(".png") for path in failed_test["attachments"]), failed_test
     print("managed branching primitives, devices, nav diagnostics, and screenshot artifact passed", flush=True)
 
 
-def check_tasks(scratch):
+def check_tasks(scratch, guest_cache=None):
     project = scratch / "tasks"
     project.mkdir()
     example = copy_example("tasks", project)
@@ -281,7 +307,7 @@ def check_tasks(scratch):
         shutil.copyfile(example / name, payload / name)
     bundle = project / "app.tar"
     pack_payload(sorted(payload.iterdir()), bundle)
-    build_guest(bundle, project / "guest", browser="none")
+    prepare_guest("tasks", bundle, project, guest_cache=guest_cache, browser="none")
     (project / "pinball.toml").write_text(
         '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\n'
         'guest_adapter_port = 9230\nfingerprint_inputs = ["payload"]\ncache = "cache"\nmax_cache_gib = 12\n'
@@ -300,7 +326,7 @@ def check_tasks(scratch):
     print("managed tasks multi-failure aggregation passed", flush=True)
 
 
-def check_banking(scratch):
+def check_banking(scratch, guest_cache=None):
     project = scratch / "banking"
     project.mkdir()
     example = copy_example("banking", project)
@@ -310,7 +336,7 @@ def check_banking(scratch):
         shutil.copyfile(example / name, payload / name)
     bundle = project / "app.tar"
     pack_payload(sorted(payload.iterdir()), bundle)
-    build_guest(bundle, project / "guest")
+    prepare_guest("banking", bundle, project, guest_cache=guest_cache)
     (project / "pinball.toml").write_text(
         '[matrix]\ndevice = ["Desktop Chrome"]\n'
         '[environment.qemu]\nmanaged_image = "guest"\napp_port = 8080\nready_path = "/health"\n'
@@ -336,7 +362,7 @@ def check_banking(scratch):
     print("managed banking actor check passed", flush=True)
 
 
-def check_mocks(scratch):
+def check_mocks(scratch, guest_cache=None):
     project = scratch / "mocks"
     project.mkdir()
     (project / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
@@ -385,7 +411,7 @@ http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
 """)
     bundle = project / "app.tar"
     pack_payload(sorted(payload.iterdir()), bundle)
-    build_guest(bundle, project / "guest", browser="none")
+    prepare_guest("mocks", bundle, project, guest_cache=guest_cache, browser="none")
 
     (project / "branches").mkdir()
     (project / "semantics").mkdir()
@@ -516,16 +542,73 @@ expect
     print("managed mock missing-env transport diagnostic passed", flush=True)
 
 
+SUITES = {
+    "branching": check_branching,
+    "banking": check_banking,
+    "tasks": check_tasks,
+    "mocks": check_mocks,
+}
+SUITE_ORDER = ("branching", "banking", "tasks", "mocks")
+
+
+def warm_shared_downloads():
+    spec = importlib.util.spec_from_file_location("pinball_managed_guest", ROOT / "runtime/managed_guest.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    profile = mod.host_profile()
+    cache = mod.default_cache()
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mod.boot_files(cache, profile)
+    mod.debian_archive(cache, profile["debian_layer"])
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--suite",
+        nargs="+",
+        choices=("all", *SUITE_ORDER),
+        default=["all"],
+        help="Suites to run (default: all)",
+    )
+    parser.add_argument(
+        "--guest-cache",
+        type=Path,
+        default=None,
+        help="Directory to store and reuse built example guest images",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Maximum concurrent suites (default: 2 when running multiple suites, else 1)",
+    )
+    args = parser.parse_args()
+    if "all" in args.suite:
+        selected = list(SUITE_ORDER)
+    else:
+        requested = set(args.suite)
+        selected = [name for name in SUITE_ORDER if name in requested]
+    guest_cache = args.guest_cache.resolve() if args.guest_cache is not None else None
+    jobs = args.jobs if args.jobs is not None else (2 if len(selected) > 1 else 1)
+    if jobs < 1:
+        parser.error("--jobs must be >= 1")
+    if jobs > 1 and len(selected) > 1:
+        warm_shared_downloads()
+
     scratch_root = ROOT / ".pinball"
     scratch_root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch_root, prefix="managed-suite-") as directory:
         scratch = Path(directory)
-        check_branching(scratch)
-        check_tasks(scratch)
-        check_banking(scratch)
-        check_mocks(scratch)
-    print("All managed guest suites (branching, browserless tasks, banking SQLite, mocks) passed")
+        if jobs == 1 or len(selected) == 1:
+            for name in selected:
+                SUITES[name](scratch, guest_cache=guest_cache)
+        else:
+            with ThreadPoolExecutor(max_workers=min(jobs, len(selected))) as pool:
+                futures = [pool.submit(SUITES[name], scratch, guest_cache=guest_cache) for name in selected]
+                for future in futures:
+                    future.result()
+    print(f"All managed guest suites ({', '.join(selected)}) passed")
 
 
 if __name__ == "__main__":
