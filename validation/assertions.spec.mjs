@@ -575,34 +575,54 @@ test('cold n=250 concurrent HTTP burst avoids ECONNRESET and aborts queued guest
 
   // Fill guestAdapter semaphore (limit=16) with slow reads and verify queued items abort cleanly at deadline.
   let seen = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
   const guestServer = createServer((_req, res) => {
     seen += 1;
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    let released = false;
+    const release = () => {
+      if (!released) {
+        released = true;
+        inFlight -= 1;
+      }
+    };
     const t = setTimeout(() => {
       if (!res.writableEnded) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ value: true }));
       }
+      release();
     }, 800);
-    res.on('close', () => clearTimeout(t));
+    res.on('close', () => {
+      clearTimeout(t);
+      release();
+    });
   });
   const guestURL = await listen(guestServer);
   try {
     const ctx = { baseURL: guestURL, httpURL: guestURL, guestAdapter: guestURL };
     const t0 = performance.now();
+    // Hold all 16 slots for 250ms while queued waiters (i >= 16) abort deterministically at 80ms.
     await assert.rejects(
       verify('queued-guest-abort-30', Array.from({ length: 30 }, (_, i) => ({
         mode: 'polled',
         run: () => observe(ctx, {
           ...meta(`guest-q-${i}`, i + 1),
           read: { op: 'sqlite.read', sql: 'SELECT 1', timeout: 2000 },
-          compare: { equals: true, timeout: 150 },
+          compare: { equals: true, timeout: i < 16 ? 250 : 80 },
         }),
       }))),
       /PINBALL_FAILURE: guest-q-0/,
     );
     const elapsed = performance.now() - t0;
-    assert.ok(elapsed < 500, `expected queued abort near 150ms, got ${elapsed.toFixed(1)}ms`);
-    assert.ok(seen <= 16, `expected guestAdapter semaphore to cap in-flight requests at 16, saw ${seen}`);
+    assert.ok(elapsed < 600, `expected queued abort near 250ms, got ${elapsed.toFixed(1)}ms`);
+    assert.ok(maxInFlight <= 16, `expected peak in-flight <= 16, got ${maxInFlight}`);
+    assert.ok(seen <= 16, `expected queued waiters to abort before acquiring a slot, saw ${seen}`);
+    const seenAfter = seen;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(seen, seenAfter, 'expected zero leaked requests after verify() exited');
   } finally {
     await close(guestServer);
   }
