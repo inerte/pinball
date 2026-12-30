@@ -1,15 +1,26 @@
 name: Pinball CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'AGENTS.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'AGENTS.md'
 jobs:
   validation:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.29.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -26,13 +37,21 @@ jobs:
   managed-guest-kvm:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: branching
+            args: "--suite branching --jobs 1"
+          - group: examples
+            args: "--suite tasks banking mocks --jobs 2"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12.29.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -45,13 +64,18 @@ jobs:
           test -r /dev/kvm -a -w /dev/kvm
       - name: Install QEMU and guest build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cpio libarchive-tools zstd
-      - uses: actions/cache@v4
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends qemu-system-x86 qemu-utils cpio libarchive-tools zstd
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/pinball/managed-linux
           key: pinball-managed-linux-x86_64-${{ hashFiles('runtime/managed_guest.py', 'runtime/managed/**') }}
+      - name: Cache built example guests
+        uses: actions/cache@v6
+        with:
+          path: .pinball/managed-guests
+          key: pinball-managed-guests-x86_64-${{ matrix.group }}-${{ hashFiles('runtime/managed_guest.py', 'runtime/managed/**', 'runtime/guest-adapter.py', 'examples/**', 'validation/physical/managed.py') }}
       - run: cargo build --locked
       - run: pnpm install --frozen-lockfile
       - run: target/debug/pinball doctor
-      - run: python3 validation/physical/managed.py
+      - run: python3 validation/physical/managed.py ${{ matrix.args }} --guest-cache .pinball/managed-guests

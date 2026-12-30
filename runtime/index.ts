@@ -14,6 +14,52 @@ type Context = { baseURL: string; root: string; page?: Page; httpURL: string; gu
 type Check = () => Promise<void>;
 
 const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
+const redactFilePath = runOptions.redactFile || process.env.PINBALL_REDACT_FILE || '';
+const redactions = redactFilePath
+  ? readFileSync(redactFilePath, 'utf8').split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length)
+  : [];
+
+function redact(value: string): string {
+  for (const secret of redactions) value = value.replaceAll(secret, '[REDACTED]');
+  return value;
+}
+
+function sanitizeUrl(value: string): string {
+  return value.replace(/https?:\/\/[^\s"'<>]+/g, raw => {
+    try {
+      const parsed = new URL(raw);
+      return parsed.origin + parsed.pathname;
+    } catch {
+      return '[URL]';
+    }
+  });
+}
+
+function sanitizeTraceString(value: string, isUrlField = false): string {
+  const cleaned = sanitizeUrl(redact(value).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''));
+  if (isUrlField) {
+    const cut = cleaned.search(/[?#]/);
+    return cut === -1 ? cleaned : cleaned.slice(0, cut);
+  }
+  return cleaned;
+}
+
+function sanitizeTraceValue(value: unknown, key?: string): unknown {
+  if (typeof value === 'string') {
+    const isUrlField = key !== undefined && (key.toLowerCase() === 'path' || key.toLowerCase() === 'url');
+    return sanitizeTraceString(value, isUrlField);
+  }
+  if (Array.isArray(value)) return value.map(item => sanitizeTraceValue(item));
+  if (value && typeof value === 'object') {
+    const out: Data = {};
+    for (const [k, v] of Object.entries(value as Data)) {
+      out[sanitizeTraceString(k)] = sanitizeTraceValue(v, k);
+    }
+    return out;
+  }
+  return value;
+}
+
 const traceDir = process.env.PINBALL_TRACE_DIR || '';
 let traceReady = false;
 function traceNowUs(): number {
@@ -23,11 +69,20 @@ function traceRecord(cat: string, name: string, tsUs: number, durUs: number, arg
   if (!traceDir) return;
   try {
     if (!traceReady) {
-      mkdirSync(traceDir, { recursive: true });
+      mkdirSync(traceDir, { recursive: true, mode: 0o700 });
       traceReady = true;
     }
-    const line = JSON.stringify({ cat, name, ts_us: tsUs, dur_us: Math.max(0, Math.round(durUs)), pid: process.pid, tid: args.workerIndex ?? 0, args }) + '\n';
-    appendFileSync(joinPath(traceDir, 'node-' + process.pid + '.jsonl'), line);
+    const sanitizedArgs = sanitizeTraceValue(args) as Data;
+    const line = JSON.stringify({
+      cat: sanitizeTraceString(cat),
+      name: sanitizeTraceString(name),
+      ts_us: tsUs,
+      dur_us: Math.max(0, Math.round(durUs)),
+      pid: process.pid,
+      tid: typeof sanitizedArgs.workerIndex === 'number' ? sanitizedArgs.workerIndex : 0,
+      args: sanitizedArgs,
+    }) + '\n';
+    appendFileSync(joinPath(traceDir, 'node-' + process.pid + '.jsonl'), line, { mode: 0o600 });
   } catch {
     // Tracing must never affect test outcomes.
   }
@@ -51,27 +106,10 @@ async function traced<T>(cat: string, name: string, args: Data, fn: (a: Data) =>
     traceRecord(cat, name, tsUs, (performance.now() - start) * 1000, args);
   }
 }
-const redactions = runOptions.redactFile
-  ? readFileSync(runOptions.redactFile, 'utf8').split(/\r?\n/).filter(Boolean).sort((a, b) => b.length - a.length)
-  : [];
-
-function redact(value: string): string {
-  for (const secret of redactions) value = value.replaceAll(secret, '[REDACTED]');
-  return value;
-}
 
 function errorDetail(error: unknown): string {
   const cause = error instanceof Error && error.cause instanceof Error ? '\n' + error.cause.message : '';
-  const message = redact((error instanceof Error ? error.message : String(error)) + cause)
-    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
-  return message.replace(/https?:\/\/[^\s"'<>]+/g, value => {
-    try {
-      const url = new URL(value);
-      return url.origin + url.pathname;
-    } catch {
-      return '[URL]';
-    }
-  }).slice(0, 1600);
+  return sanitizeTraceString((error instanceof Error ? error.message : String(error)) + cause).slice(0, 1600);
 }
 
 function safe(value: unknown): string {
@@ -527,6 +565,10 @@ function acquireWorker(configKey: string, config: Data): { worker: CachedWorker;
   return { worker: handle, reused: false };
 }
 
+export function shouldCheckReady(key: string | null, useBrowser: boolean, restorePath?: string): boolean {
+  return key === null || !useBrowser || !restorePath;
+}
+
 export async function physicalBranches(
   branches: BranchStep[],
   leaf: (ctx: Context) => Promise<void>,
@@ -660,19 +702,27 @@ export async function physicalBranches(
             if (!config.ready_path) return;
             await traced('node', 'guest.ready_check', { ...baseArgs, path: config.ready_path }, async () => {
               const ready = await fetch(endpoint.http + config.ready_path, { signal: AbortSignal.timeout(1000) });
-              if (!ready.ok) throw new Error('Readiness endpoint returned HTTP ' + ready.status);
+              try {
+                if (!ready.ok) throw new Error('Readiness endpoint returned HTTP ' + ready.status);
+              } finally {
+                await ready.body?.cancel().catch(() => {});
+              }
             });
           };
           const checkAdapter = async () => {
             if (!endpoint.adapter) return;
             await traced('node', 'guest.adapter_check', { ...baseArgs }, async () => {
               const ready = await fetch(endpoint.adapter + '/health', { signal: AbortSignal.timeout(1000) });
-              if (!ready.ok) throw new Error('Guest adapter readiness failed');
+              try {
+                if (!ready.ok) throw new Error('Guest adapter readiness failed');
+              } finally {
+                await ready.body?.cancel().catch(() => {});
+              }
             });
           };
           stage = useBrowser ? 'Chromium/CDP unavailable' : 'Guest application readiness failed';
           page = await connectBrowser();
-          if (key === null || !useBrowser) {
+          if (shouldCheckReady(key, useBrowser, config.restore_path)) {
             stage = 'Guest application readiness failed';
             await checkReady();
           }
@@ -690,7 +740,11 @@ export async function physicalBranches(
                 } finally { await validation.dispose(); }
               } else {
                 const validation = await fetch(endpoint.http + config.restore_path, { redirect: 'manual', signal: AbortSignal.timeout(1000) });
-                if (!validation.ok) throw new Error('Guest rejected restored application state');
+                try {
+                  if (!validation.ok) throw new Error('Guest rejected restored application state');
+                } finally {
+                  await validation.body?.cancel().catch(() => {});
+                }
               }
             });
           }
@@ -774,7 +828,7 @@ export async function physicalBranches(
       try {
         const started = performance.now();
         const restored = await reconnect(entries[index].key, writableRam);
-        await test.step('Restore cached branch ' + entries[index].name, async () => {
+        await test.step(redact('Restore cached branch ' + entries[index].name), async () => {
           await test.info().attach('restore timing', {
             body: JSON.stringify({ duration_ms: performance.now() - started }),
             contentType: 'application/json',
@@ -783,7 +837,7 @@ export async function physicalBranches(
         return restored;
       } catch {
         invalidated.add(entries[index].key);
-        await test.step('Invalidated cached branch ' + entries[index].name, async () => {});
+        await test.step(redact('Invalidated cached branch ' + entries[index].name), async () => {});
         return undefined;
       }
     };
@@ -849,7 +903,7 @@ export async function physicalBranches(
         }
         try {
           const active = ctx;
-          await test.step('Create snapshot ' + branches[i].name, async () => {
+          await test.step(redact('Create snapshot ' + branches[i].name), async () => {
             await setMockScope(active, {
               kind: 'branch',
               scenario: branches[i].name,
@@ -959,7 +1013,7 @@ export async function physicalBranches(
 
 export async function verify(label: string, checks: Check[]): Promise<void> {
   await test.step(redact(label), async () => {
-    const tArgs = traceDir ? { ...currentTestArgs(), label: label.slice(0, 80) } : {};
+    const tArgs = traceDir ? { ...currentTestArgs(), label: sanitizeTraceString(label).slice(0, 80) } : {};
     await traced('step', 'step.verify', tArgs, async () => {
       const failures: string[] = [];
       for (const check of checks) {
@@ -973,7 +1027,7 @@ export async function verify(label: string, checks: Check[]): Promise<void> {
 
 export async function sequence(label: string, actions: Check[]): Promise<void> {
   await test.step(redact(label), async () => {
-    const tArgs = traceDir ? { ...currentTestArgs(), label: label.slice(0, 80) } : {};
+    const tArgs = traceDir ? { ...currentTestArgs(), label: sanitizeTraceString(label).slice(0, 80) } : {};
     await traced('step', 'step.sequence', tArgs, async () => {
       for (const action of actions) await action();
     });

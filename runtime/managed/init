@@ -16,15 +16,15 @@ busybox ip link set eth0 up
 busybox ip addr add 10.0.2.15/24 dev eth0
 
 busybox mkdir -p /data /guest
-if busybox grep -q pinball_provision /proc/cmdline; then
+if busybox grep -qw pinball_provision_base /proc/cmdline; then
     busybox ip route add default via 10.0.2.2
     busybox tar -xzf /linux-root.tar.gz -C /guest
     busybox mkdir -p /guest/dev /guest/proc /guest/sys
     for item in proc sys dev; do busybox mount -o bind "/$item" "/guest/$item"; done
     busybox rm -f /guest/etc/resolv.conf
     printf 'nameserver 10.0.2.3\n' >/guest/etc/resolv.conf
-    busybox chroot /guest apt-get update
-    busybox chroot /guest apt-get -o Dpkg::Use-Pty=0 install -y --no-install-recommends e2fsprogs python3 ca-certificates
+    busybox chroot /guest apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+    busybox chroot /guest apt-get -o Dpkg::Use-Pty=0 -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends e2fsprogs python3 ca-certificates
     busybox chroot /guest mkfs.ext4 -F /dev/vda
     busybox mount -t ext4 /dev/vda /data
     busybox mkdir -p /data/rootfs
@@ -32,11 +32,34 @@ if busybox grep -q pinball_provision /proc/cmdline; then
     busybox tar -cf - -C /guest . | busybox tar -xf - -C /data/rootfs
     busybox mount -o bind /data/rootfs /guest
     for item in proc sys dev; do busybox mount -o bind "/$item" "/guest/$item"; done
+    if [ -s /base-packages ]; then
+        pkgs=$(busybox cat /base-packages)
+        if [ -n "$pkgs" ]; then
+            # shellcheck disable=SC2086
+            busybox chroot /guest apt-get -o Dpkg::Use-Pty=0 -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends $pkgs
+        fi
+    fi
+    busybox chroot /guest /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
+    for item in proc sys dev; do busybox umount "/guest/$item"; done
+    busybox umount /guest
+    busybox umount /data
+    echo 'PINBALL managed base provisioned'
+    busybox poweroff -f
+fi
+
+if busybox grep -qw pinball_provision_app /proc/cmdline; then
+    busybox ip route add default via 10.0.2.2
+    busybox mount -t ext4 /dev/vda /data
+    busybox mount -o bind /data/rootfs /guest
+    for item in proc sys dev; do busybox mount -o bind "/$item" "/guest/$item"; done
+    busybox rm -f /guest/etc/resolv.conf
+    printf 'nameserver 10.0.2.3\n' >/guest/etc/resolv.conf
     busybox mkdir -p /guest/app /guest/pinball
     busybox tar -xf /app.tar -C /guest/app
     busybox cp /cdp-relay.py /guest/pinball/
     busybox cp /guest-adapter.py /guest/pinball/
     busybox cp /browser-command /guest/pinball/
+    busybox chroot /guest apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
     busybox chroot /guest /bin/sh -c 'cd /app && exec /bin/sh ./provision'
     busybox chroot /guest /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
     browser=$(busybox cat /browser-command)
