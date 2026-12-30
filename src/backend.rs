@@ -74,6 +74,14 @@ fn groups(output: &mut String, groups: &Value, indent: usize, mappings: &mut Vec
     }
 }
 
+fn spec_index_width(count: usize) -> usize {
+    if count <= 10 {
+        1
+    } else {
+        (count - 1).to_string().len()
+    }
+}
+
 pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
     fs::write(
         dir.join("pinball-ir.json"),
@@ -82,8 +90,10 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
     let mut projects: BTreeMap<String, (Value, Value, Option<String>, Vec<String>)> =
         BTreeMap::new();
     let mut source_maps = BTreeMap::new();
-    for (i, test) in ir["tests"].as_array().unwrap().iter().enumerate() {
-        let name = format!("case-{i}.spec.ts");
+    let tests = ir["tests"].as_array().unwrap();
+    let width = spec_index_width(tests.len());
+    for (i, test) in tests.iter().enumerate() {
+        let name = format!("case-{i:0width$}.spec.ts");
         let browser = test["browser"].as_bool().unwrap();
         let mut output = String::from(
             "import { test, mutate, observe, verify, sequence, physicalBranches } from 'pinball-runtime';\n",
@@ -213,4 +223,43 @@ pub fn generate(dir: &Path, ir: &Value) -> Result<()> {
         "export { Reporter as default } from 'pinball-runtime';\n",
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_pads_filenames_above_ten_tests() {
+        assert_eq!(spec_index_width(0), 1);
+        assert_eq!(spec_index_width(1), 1);
+        assert_eq!(spec_index_width(10), 1);
+        assert_eq!(spec_index_width(11), 2);
+        assert_eq!(spec_index_width(56), 2);
+        assert_eq!(spec_index_width(100), 2);
+        assert_eq!(spec_index_width(101), 3);
+
+        let dir = std::env::temp_dir().join(format!("pinball-pad-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let tests: Vec<Value> = (0..12)
+            .map(|i| {
+                serde_json::json!({
+                    "name": format!("Test {i}"),
+                    "source": format!("tests/case-{i}.pin"),
+                    "cassette": format!("case-{i}.json"),
+                    "browser": false,
+                    "ancestors": [],
+                    "groups": [],
+                    "environments": [{"browser": null, "appearance": "light", "device": null}],
+                })
+            })
+            .collect();
+        let ir = serde_json::json!({ "branches": {}, "tests": tests });
+        generate(&dir, &ir).unwrap();
+        assert!(dir.join("case-00.spec.ts").is_file());
+        assert!(dir.join("case-11.spec.ts").is_file());
+        assert!(!dir.join("case-0.spec.ts").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -462,6 +462,21 @@ export function deviceUse(name: string, browser?: string | null): Data {
   return rest;
 }
 
+export function resolveCdpWsEndpoint(httpEndpoint: string, webSocketDebuggerUrl: unknown): string {
+  if (typeof webSocketDebuggerUrl !== 'string' || !webSocketDebuggerUrl) {
+    throw new Error('CDP endpoint did not provide webSocketDebuggerUrl');
+  }
+  const target = new URL(httpEndpoint);
+  const ws = new URL(webSocketDebuggerUrl);
+  if (ws.protocol !== 'ws:' && ws.protocol !== 'wss:') {
+    throw new Error('CDP endpoint returned an unsupported WebSocket protocol');
+  }
+  // Rewrite scheme and host to the forwarded host endpoint (Chromium often advertises its guest port).
+  ws.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws.host = target.host;
+  return ws.href;
+}
+
 export function snapshotEntries(branches: BranchStep[], config: Data, project: Data) {
   let parent: string | null = null;
   // Paths and runner policy only affect where and how a compatible guest runs.
@@ -588,13 +603,17 @@ export async function physicalBranches(
   let workerBroken = false;
   let hostBrowser: Browser | undefined;
   let cdpSession: CDPSession | undefined;
-  const closeBrowser = async () => {
+  const closeBrowser = async (detachSession = false) => {
     if (!hostBrowser && !cdpSession) return;
-    await traced('node', 'browser.close', { ...baseArgs }, async () => {
-      await cdpSession?.detach().catch(() => {});
+    await traced('node', 'browser.close', { ...baseArgs, detachSession }, async () => {
+      const session = cdpSession;
+      const browser = hostBrowser;
       cdpSession = undefined;
-      await hostBrowser?.close();
       hostBrowser = undefined;
+      if (detachSession) {
+        await session?.detach().catch(() => {});
+      }
+      await browser?.close();
     });
   };
   const request = async (command: string, data: Data = {}) => {
@@ -651,14 +670,18 @@ export async function physicalBranches(
             if (!useBrowser) return undefined;
             const info = await traced('node', 'cdp.version_check', { ...baseArgs }, async () => {
               const response = await fetch(endpoint.cdp + '/json/version', { signal: AbortSignal.timeout(1000) });
-              if (!response.ok) throw new Error('CDP endpoint returned HTTP ' + response.status);
+              if (!response.ok) {
+                await response.body?.cancel();
+                throw new Error('CDP endpoint returned HTTP ' + response.status);
+              }
               return response.json();
             });
             if (!info.Browser?.includes(config.browser_version)) {
               throw new Error('Chromium build does not match the configured browser version');
             }
-            const p = await traced('node', 'cdp.connect', { ...baseArgs }, async () => {
-              hostBrowser = await chromium.connectOverCDP(endpoint.cdp, { noDefaults: true, timeout: 5000 });
+            const wsEndpoint = resolveCdpWsEndpoint(endpoint.cdp, info.webSocketDebuggerUrl);
+            const p = await traced('node', 'cdp.connect', { ...baseArgs, wsReused: true }, async () => {
+              hostBrowser = await chromium.connectOverCDP(wsEndpoint, { noDefaults: true, timeout: 5000 });
               const contexts = hostBrowser.contexts();
               const pages = contexts[0]?.pages() ?? [];
               if (contexts.length !== 1 || pages.length !== 1) {
@@ -670,12 +693,13 @@ export async function physicalBranches(
             await traced('node', 'cdp.emulate_device', { ...baseArgs }, async () => {
               const mediaPromise = p.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
               if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
-                const sessionPromise = p.context().newCDPSession(p);
-                const [, session] = await Promise.all([mediaPromise, sessionPromise]);
+                // Prevent an unhandledRejection if newCDPSession rejects before Promise.all awaits mediaPromise.
+                mediaPromise.catch(() => {});
+                const session = await p.context().newCDPSession(p);
                 cdpSession = session;
-                const calls: Promise<unknown>[] = [];
+                const calls: Promise<unknown>[] = [mediaPromise];
                 if (use.viewport) {
-                  calls.push(cdpSession.send('Emulation.setDeviceMetricsOverride', {
+                  calls.push(session.send('Emulation.setDeviceMetricsOverride', {
                     width: use.viewport.width,
                     height: use.viewport.height,
                     deviceScaleFactor: use.deviceScaleFactor ?? 1,
@@ -685,10 +709,10 @@ export async function physicalBranches(
                   }));
                 }
                 if (use.hasTouch) {
-                  calls.push(cdpSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }));
+                  calls.push(session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }));
                 }
                 if (use.userAgent) {
-                  calls.push(cdpSession.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent }));
+                  calls.push(session.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent }));
                 }
                 await Promise.all(calls);
               } else {
@@ -939,7 +963,7 @@ export async function physicalBranches(
                 if ('dispose' in response) await response.dispose();
               }
             }
-            await closeBrowser();
+            await closeBrowser(true);
             await traced('node', 'snapshot.save', { ...baseArgs, branch: branches[i].name }, () =>
               request('save', { key: entries[i].key }));
           });
