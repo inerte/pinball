@@ -2,7 +2,7 @@
 
 - **Branch:** `perf/correctness` (branched from `cee027a`, merged PR #12)
 - **Matrix slot:** B (corrected baseline for final comparisons)
-- **Status:** Implemented; pending verification and `@benchmark` measurement
+- **Status:** Implemented, verified (`@verifier` `#52`), and measured (Matrix B, `perf/measurement` `29048de`)
 
 ## Hypothesis & Motivation
 
@@ -49,11 +49,32 @@ PR #12 delivered ~3× faster warm runs, but introduced or exposed three correctn
 - `runtime/index.js` rebuilt locally and left unstaged.
 - Note: `runtime/qemu.py` (`provider`) and `runtime/index.js` (`runtime`) fingerprint hashes change once on upgrade, triggering one cold cache rebuild.
 
-## Verification & Pending Measurements
+## Verification & Measured Matrix B Results
 
-- Unit/regression tests added in:
-  - `src/trace.rs` (`cargo test --locked`)
-  - `validation/physical/cache-test.py` (same-size preserved-mtime invalidation, corrupt & legacy cache recovery, exact-type rejection, concurrent fingerprint cache merge, `PINBALL_STRICT_INTEGRITY=1`, `overlay-template.json` sidecar & temp cleanup, Python `Tracer` redaction & `0600`)
-  - `validation/correctness.spec.mjs` (`shouldCheckReady` matrix, Node/Playwright `PINBALL_TRACE_DIR` redaction, truncated-label protection, `0600`)
-- Pending `@benchmark` Matrix B measurement:
-  - Compare `perf/correctness` against Baseline A (`cee027a`) on Emilia (`w=8` warm) to quantify the actual wall-clock cost of sequential `ready_path` (`GET /signin`) on cached browser restores when `restore_path` is unset, plus `.fingerprint-cache.json` `dev`/`ctime_ns` and `overlay-template.json` sidecar overhead.
+- Unit/regression tests (all passing on `6d89217`):
+  - `cargo fmt --check`, `cargo test --locked` (22/22 incl. 2 new `trace::tests`), `cargo build --release --locked`
+  - `python3 validation/verify.py`, `python3 validation/physical/guest-adapter-test.py`, `python3 -m py_compile`
+  - `python3 validation/physical/cache-test.py` (same-size preserved-`mtime_ns` invalidation, corrupt & legacy cache recovery, bool-as-int rejection, concurrent merge-on-save, `PINBALL_STRICT_INTEGRITY=1`, `overlay-template.json` sidecar & temp cleanup, Python `Tracer` redaction & `0600`)
+  - `pnpm exec playwright test validation/flush.spec.mjs validation/http.spec.mjs validation/remember.spec.mjs validation/correctness.spec.mjs` (11/11), `node --test validation/devices.test.mjs` (2/2), `leaderboard.py --check`
+  - Live CLI trace smoke test: `PINBALL_TRACE_DIR` + `PINBALL_REDACT_FILE` produced `cli-*.jsonl` mode `0600` with `cli.[REDACTED]` (2 spans)
+- **Measured Matrix B vs A interleaved (`w=8`, `n=5`, Emilia `0fa43fad` 56/95, Mac mini M4 10c/24 GiB, `1,235/1,235` passed, 0 failures, 0 flakes; archived on `perf/measurement` in `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-b/`):**
+  - *Host noise caveat:* rounds 1–2 occurred during a pre-restart swap spike (`A-w8-warm-r1` `swap_delta=+1461.4 MiB`, `mem_free_min=30%`); rounds 3–5 and both traced runs settled near zero swap (`-40.1` to `0.0 MiB`).
+  - **All 5 rounds (`n=5`):** A (`cee027a`) med `38.16s` (mean `40.87s`, min `37.28s`, max `51.66s`) vs B (`6d89217`) med `40.65s` (mean `44.37s`, min `37.88s`, max `55.28s`, cold `w=3` `151.78s`).
+  - **Quiet rounds r3–r5 (`n=3`):** A `39.20, 38.03, 38.16s` (**med `38.16s`**) vs B `37.88, 40.65, 38.01s` (**med `38.01s`**).
+  - **Traced `w=8` spans** (A `40.90s` wall vs B `39.17s` wall; cumulative across 95 restores — not additive to wall):
+
+| Span | A (`cee027a`) | B (`6d89217`) | Notes |
+|---|---:|---:|---|
+| `snapshot.restore` | 55,217.7 ms (388.6 med) | 76,556.2 ms (510.3 med) | +21.3s cum from sequential `ready_check` |
+| `guest.ready_check` | 0.0 ms (0 calls) | **27,561.8 ms (167.2 med, p95 735.8, 96 calls)** | Sequential `GET /signin` SSR (`restore_path` unset); 1 retry vs 27 in PR #12 Batch 1 |
+| `cdp.connect` | 16,687.2 ms (101.7 med) | 16,051.0 ms (88.0 med) | — |
+| `cdp.version_check` | 15,983.0 ms (67.9 med) | 11,664.1 ms (44.5 med) | — |
+| `cdp.emulate_device` | 8,917.2 ms (43.7 med) | 8,135.6 ms (45.5 med) | — |
+| `reconnect.retry_sleep` | 11.0 ms (1 call) | 11.3 ms (1 call) | No Batch 1 vCPU-thrashing retries |
+| `qemu.integrity_check` | 32.5 ms (0.19 med) | 28.1 ms (0.20 med) | Zero overhead from `st_dev`+`st_ctime_ns` |
+| `qemu.verified_check` | 23.9 ms (0.12 med) | 21.3 ms (0.13 med) | Zero overhead |
+| `qemu.create_overlay` | 514.9 ms (5.41 med) | 526.8 ms (5.37 med) | Zero overhead from `overlay-template.json` |
+| `cli.qemu_tool_fingerprint` | 173.3 ms | 170.6 ms | Zero overhead |
+
+  - **Verdict:** All three correctness/privacy fixes ship with zero measurable cache/integrity/fingerprint overhead (`0.20ms` med `integrity_check`, `5.37ms` med `create_overlay`, `170.6ms` `fingerprint`), while restoring sequential `ready_path` eliminates stale-DOM false positives against dead backends with only 1 reconnect retry (vs 27 in PR #12 Batch 1's parallel SSR). Projects with expensive SSR `ready_path` can configure a lightweight non-SSR `restore_path` to avoid the `27.6s` cumulative SSR cost on cached browser restores.
+  - *(Note: Subsequent post-restart zero-swap interleaved windows on `perf/measurement` re-measured B fresh alongside C/D1/E1/G; after pruning/disk headroom, B ran `33.67–38.17s` med across those windows.)*
