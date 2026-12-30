@@ -152,9 +152,14 @@ mutable dependencies in the guest. QEMU executes local trusted images,
 and its CDP port is reachable by processes on the same host while the
 guest runs. Use a trusted single-user test host. An optional
 `quiesce_path` receives a POST before capture. Use it to finish background
-work and flush application state. An optional `restore_path` is checked
-with the restored browser session after capture to reject expired or
-otherwise unsuitable application state.
+work and flush application state. On cold boots, browserless restores, and
+cached browser restores without `restore_path`, Pinball checks `ready_path`
+(sequentially after CDP reconnect for browser runs) so a restored Chromium page
+cannot pass against a dead backend. An optional `restore_path` is checked with
+the restored browser session after capture/restore to reject expired or
+otherwise unsuitable application state, and replaces `ready_path` on cached
+browser restores (point it at a lightweight non-SSR endpoint when `ready_path`
+is expensive SSR).
 
 The runtime reconnects to the existing tab through CDP without navigating
 or creating a browser context (or skips CDP for browserless scenarios). HTTP
@@ -255,6 +260,12 @@ startup failure, pass both flags when you run tests or build a branch.
 pinball run --qemu-diagnostics --unsafe-artifacts
 ```
  Use `--redact-file PATH` to redact declared values, since
-guest output can contain other sensitive data. Browser navigation errors
+guest output can contain other sensitive data. Opt-in `PINBALL_TRACE_DIR`
+JSONL traces respect `--redact-file` / `PINBALL_REDACT_FILE` across the Rust
+CLI, TypeScript runtime, and Python QEMU worker (redacting secrets, stripping
+URL credentials/queries/fragments, and writing `0600` files). Set
+`PINBALL_STRICT_INTEGRITY=1` to bypass cached fingerprint digests,
+`.verified/{key}.json` markers, and `overlay-template.qcow2` and recompute
+full SHA-256 digests on every invocation. Browser navigation errors
 include a bounded Playwright message with URL credentials, queries, and
 fragments stripped.

@@ -1041,7 +1041,8 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         .transpose()
         .context("could not open --redact-file")?;
     if let Some(path) = &redact_file {
-        fs::read_to_string(path).context("could not read --redact-file as UTF-8")?;
+        let contents = fs::read_to_string(path).context("could not read --redact-file as UTF-8")?;
+        trace::configure_redactions(&contents);
     }
     let run_options = json!({
         "unsafeArtifacts": unsafe_artifacts,
@@ -1634,7 +1635,8 @@ fn execute(
         .as_nanos();
     let run_dir = base.join(format!("qemu-run-{}-{nonce}", std::process::id()));
     let _fp_span = trace::Span::start("cli", "cli.qemu_config_and_fingerprint", json!({}));
-    let vm_config = match qemu_config(root, &config, &ir, &run_dir, args, mock_mode) {
+    let redact_file = run_options["redactFile"].as_str();
+    let vm_config = match qemu_config(root, &config, &ir, &run_dir, args, mock_mode, redact_file) {
         Ok(settings) => {
             drop(_fp_span);
             settings
@@ -1656,7 +1658,11 @@ fn execute(
         .env("PINBALL_ROOT", root)
         .env("PINBALL_RUN_OPTIONS", run_options.to_string())
         .env("PINBALL_QEMU_CONFIG", vm_config.to_string())
-        .env("PINBALL_STATUS", &status_path)
+        .env("PINBALL_STATUS", &status_path);
+    if let Some(path) = redact_file {
+        command.env("PINBALL_REDACT_FILE", path);
+    }
+    command
         .env(
             "PINBALL_ARTIFACT_DIR",
             base.join(format!("artifacts-{}", std::process::id())),
