@@ -1,6 +1,6 @@
 # Experiment 015: Linux KVM Path & Distributed/Sharded Execution
 
-- **Status:** Implemented minimal sharding improvement + CI-compatible Linux KVM benchmark workflow on `perf/distributed`
+- **Status:** Implemented minimal sharding improvement + CI-compatible Linux KVM benchmark workflow on `perf/distributed` (verified by `@verifier` `#52`; Matrix H 2-shard smoke check passed `49/49` + `46/46` = `95/95` disjoint `#51`)
 - **Base commit:** `cee027aa78fd93c5bd7f28ccd2027298679226d1` (PR #12 merged on `main`)
 - **Hardware constraint:** No local Linux KVM host is available on this Mac mini M4 (`Darwin 27.2.0 arm64`). All Linux KVM numbers below are either previously recorded in PR #12 (`perf/experiments/001`, `perf/machines/gha-ubuntu-latest-kvm.md`) or clearly marked **projections**. All sharding tables are **offline simulations** on Emilia's real compiled IR (`0fa43fad`: 56 scenarios, 95 device executions, 9 logical branches, 18 device-isolated snapshots) using measured durations from `perf/runs/2026-12-29-macos-m4-24gb-emilia/`.
 
@@ -124,7 +124,7 @@ No unmeasured edits were made to `runtime/qemu.py`. Key findings flagged for `@v
 
 Because no local Linux KVM host is available, [.github/workflows/linux-kvm-bench.yml](../../.github/workflows/linux-kvm-bench.yml) provides a manual `workflow_dispatch` job (zero cost on push/PR) that:
 1. Enables `/dev/kvm` and installs `qemu-system-x86`, `qemu-utils`, `cpio`, `libarchive-tools`, `zstd`.
-2. Records `uname -a`, `nproc`, `/proc/meminfo`, `df -h / /dev/shm`, `qemu-system-x86_64 --version`, `zstd --version`, and `pinball doctor`.
+2. Records `uname -a`, `nproc`, `/proc/meminfo`, `df -h / /dev/shm`, `qemu-system-x86_64 --version`, `zstd --version`, and `pinball doctor` (verified live: `pinball doctor` emits JSON directly without requiring `--json`).
 3. Runs `PINBALL_TRACE_DIR=/tmp/pb-trace-kvm python3 validation/physical/managed.py` and summarizes it via `perf/scripts/analyze_trace.py`.
 4. Uploads the compact summary artifact (`host.txt`, `doctor.json`, `managed.log`, `trace-managed-summary.json`).
 
@@ -143,4 +143,9 @@ Because no local Linux KVM host is available, [.github/workflows/linux-kvm-bench
   - `cargo build --locked`: pass
   - `python3 validation/verify.py`: pass
   - `target/debug/pinball explain --shard I/N` via `perf/scripts/shard_weights.py analyze` on Emilia IR (`0fa43fad`, read-only): verified disjoint across `total=4` (`n=95`), `total=8` (`n=95`), `total=2` Desktop Chrome (`n=56`), and `total=2` iPhone 15 (`n=39`).
+- Matrix H end-to-end 2-shard smoke check (`@benchmark` `#51`, run on Matrix G warm cache, Emilia `0fa43fad`):
+  - `--shard 1/2`: **`49/49` passed**
+  - `--shard 2/2`: **`46/46` passed**
+  - Overlap: **`0`**; union: **`95/95` passed** (`0` flakes)
+- `pinball doctor` verified live to emit JSON directly without `--json` (matching `.github/workflows/linux-kvm-bench.yml`).
 - Note: `runtime/qemu.py` and `runtime/index.ts` were NOT modified, so snapshot fingerprints (`provider`, `runtime`) are unchanged and no cold rebuild is triggered.
