@@ -606,6 +606,7 @@ class Worker:
         self.booted_key = None
         self.ram_path = None
         self.writable_ram = False
+        self.ephemeral_disk = False
         self.active_lock = None
         self.slot = None
         self.run_id = config["run_id"]
@@ -653,6 +654,7 @@ class Worker:
         self.booted_key = None
         self.ram_path = None
         self.writable_ram = False
+        self.ephemeral_disk = False
 
     def validate_key(self, key):
         if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
@@ -1026,6 +1028,7 @@ class Worker:
         self.image = image
         self.ram_path = ram_path
         self.writable_ram = bool(writable_ram)
+        self.ephemeral_disk = bool(ephemeral_disk)
         self.guest = guest
         endpoints = {name: f"http://127.0.0.1:{port}" for name, port in self.machine.ports.items()}
         if self.mock_server is not None:
@@ -1060,9 +1063,10 @@ class Worker:
         if (
             self.lock_modes.get(key) != "ex"
             or self.guest is None
+            or getattr(self, "ephemeral_disk", False)
             or (USE_MMAP_RAM and (not self.writable_ram or self.ram_path is None))
         ):
-            raise ValueError("Snapshot creation requires its exclusive lock and an active guest with writable RAM")
+            raise ValueError("Snapshot creation requires its exclusive lock and an active guest with writable RAM and durable disk")
         self.validate_space()
         metadata = dict(self.entries[key])
         metadata["format"] = SNAPSHOT_FORMAT

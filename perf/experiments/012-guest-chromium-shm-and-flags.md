@@ -20,6 +20,7 @@ Under `w=8` concurrency on a 10-core M4 (`23,079 IOPS`, `550 MB/s` disk I/O in `
 
 ## Correctness Risks & Verification Plan
 
-- **SHM sizing risk:** Low on `memory_mib=2048` (`tmpfs` limit is 1 GiB and consumes RAM lazily only for written pages). Monitor guest stability and `dmesg` / OOM behavior during Matrix E2 guest rebuild & full Emilia suite (including photo upload / vision tests).
+- **SHM sizing risk:** Low on `memory_mib=2048` (`tmpfs` limit is 1 GiB and consumes RAM lazily only for written pages). Monitor `ram.bin`/snapshot size, guest stability, and `dmesg` / OOM behavior during Matrix E2 guest rebuild & full Emilia suite (including photo upload / vision tests), since SHM now sits in RAM instead of `disk.qcow2`.
+- **Timer throttling note:** `--disable-background-timer-throttling` improves fidelity/responsiveness when Chromium is unthrottled, so monitor CPU usage in case background timers fire more aggressively under `w=8`.
 - **Behavioral risk:** None expected — all added flags are standard Playwright/headless automation flags that do not alter DOM/CSS/JS/storage/network/device emulation semantics. Full Emilia 95/95 pass rate + `managed.py` physical validation required before adoption.
 - **Cost:** Editing `runtime/managed/init` changes `managed_guest.py` input hash, requiring one managed guest rebuild (`pinball guest build`).

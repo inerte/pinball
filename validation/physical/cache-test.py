@@ -438,3 +438,18 @@ def capture_blockdev(ephemeral_disk):
 
 assert "cache.no-flush=on" in capture_blockdev(True)
 assert "cache.no-flush=on" not in capture_blockdev(False)
+
+# Verify Worker.save() refuses ephemeral_disk=True even when USE_MMAP_RAM is False (Linux path).
+guard_worker = Worker.__new__(Worker)
+guard_worker.lock_modes = {ext_key: "ex"}
+guard_worker.guest = object()
+guard_worker.writable_ram = True
+guard_worker.ram_path = Path("/unused")
+guard_worker.ephemeral_disk = True
+with patch.object(qemu_module, "USE_MMAP_RAM", False):
+    try:
+        guard_worker.save(ext_key)
+    except ValueError as error:
+        assert "durable disk" in str(error), error
+    else:
+        raise AssertionError("Worker.save() accepted an ephemeral_disk=True guest")

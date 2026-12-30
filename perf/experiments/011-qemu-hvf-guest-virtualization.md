@@ -35,17 +35,17 @@ Comparing PR #12 archived traces on Mac mini M4 (`Apple M4`, 10 cores = **4P + 6
 | `browser.visible` | — | `35.9s / 3ms` | `45.7s / 7ms` | `91 / 2927ms` | **`2.33×`** |
 | `mock.count` | — | `5.9s / 157ms` | `12.2s / 325ms` | `1090 / 1093ms` | **`2.07×`** |
 
-### Host-Level Metrics (`batch2_after.json`, post-Batch-2 medians)
+### Host-Level Metrics (`batch2_after.json`, post-Batch-2 median-of-medians across 3 runs)
 
 | Config | Wall (s) | QEMU CPU med | Total Tracked CPU med | CPU-sec (`wall × tot_cpu`) | Disk I/O med | IOPS med | Mach `Pageins` | Mach `Compressions` | Swap Δ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `b2-warm-w3` | `60.89s` | `97.1%` | `136.6%` | `83.2` | `264.4 MB/s` | `10,272` | `1.12M` (~18 GiB) | `504k` (~7.9 GiB) | `0–-8 MiB` |
-| `b2-warm-w6` | `40.45s` | `240.2%` | `368.5%` | `149.1` | `490.1 MB/s` | `20,678` | `1.18M` (~18 GiB) | `1.37M` (~21.4 GiB) | `0–-24 MiB` |
-| `b2-warm-w8` | `37.79s` | `346.1%` | `484.3%` | `183.0` | `550.0 MB/s` | `23,079` | `1.32M` (~21 GiB) | `1.92M` (~30.0 GiB) | `0–-8 MiB` |
+| `b2-warm-w3` | `60.89s` | `97.1%` | `135.4%` | `82.4` | `265.0 MB/s` | `11,186` | `1.14M` (~18 GiB) | `504k` (~7.9 GiB) | `0–-8 MiB` |
+| `b2-warm-w6` | `40.45s` | `241.4%` | `344.9%` | `139.5` | `490.1 MB/s` | `20,270` | `1.18M` (~18 GiB) | `1.37M` (~21.4 GiB) | `0–-24 MiB` |
+| `b2-warm-w8` | `37.79s` | `355.0%` | `495.1%` | `187.1` | `550.0 MB/s` | `23,079` | `1.32M` (~21 GiB) | `1.92M` (~30.0 GiB) | `0–-8 MiB` |
 
 ### Root Causes Behind the `w=3 → w=8` Contention Knee
 
-1. **Asymmetric 4P + 6E Core Topology & vCPU Oversubscription:** With `cpus=2`, `w=8` runs **16 vCPU threads** (plus QEMU I/O threads, 8–16 Node/Playwright workers, and mock servers) on **4 Performance + 6 Efficiency cores**. Moving `w=3 → w=6` cuts wall time `1.51×` while costing `1.79×` CPU-seconds; moving `w=6 → w=8` cuts wall time only **`1.07×`** (`-2.66s`) while jumping CPU-seconds `1.23×`, memory compressions `1.40×`, and IOPS `1.12×`. (`cpus=1` has **never** been tested in `perf/experiments/004`.)
+1. **Asymmetric 4P + 6E Core Topology & vCPU Oversubscription:** With `cpus=2`, `w=8` runs **16 vCPU threads** (plus QEMU I/O threads, 8–16 Node/Playwright workers, and mock servers) on **4 Performance + 6 Efficiency cores**. Moving `w=3 → w=6` cuts wall time `1.51×` while costing `1.69×` CPU-seconds; moving `w=6 → w=8` cuts wall time only **`1.07×`** (`-2.66s`) while jumping CPU-seconds `1.34×`, memory compressions `1.40×`, and IOPS `1.14×`. (`cpus=1` has **never** been tested in `perf/experiments/004`.)
 2. **Host I/O & APFS CoW / Page-Fault Traffic:** Every single restored VM triggers `~15,872` minor page faults (idle, `248 MiB`) to `~36,800` minor faults (after CDP + 1 assert, `575 MiB`) at 16 KiB page size. Across 95 runs, `Pageins` totals `1.12–1.32M` pages (~18–21 GiB) and `iostat` hits **`23,079 IOPS` / `550 MB/s`** at `w=8`.
 3. **macOS Memory Compressor Traffic:** Even with `swap_delta ≈ 0`, background host swap (`13.16 GiB / 14.34 GiB` used at observation time) plus 8 concurrent VMs drives **`1.92M` page compressions (~30 GiB)** during a 38-second `w=8` run.
 4. **QCOW2 Flush Barriers on Ephemeral Leaf Overlays:** Default `-blockdev driver=qcow2` runs with `cache.no-flush=false`, translating guest ext4/SQLite/IndexedDB `fsync` flushes inside disposable single-test clones into host NVMe flushes.
