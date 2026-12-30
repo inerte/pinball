@@ -150,6 +150,11 @@ with tempfile.TemporaryDirectory() as temporary:
     ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
     ext_vmstate.write_bytes(b"y" * 8192)
     assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface")
+    ver_worker.mark_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash1")
+    assert ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash1")
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash2")
+    ext_disk.write_bytes(b"d" * 8192)
+    assert not ver_worker.is_verified(ext_key, ext_vmstate, "deadbeef", ext_ram, "feedface", ext_disk, "diskhash1")
 
 # Verify shared ancestor locking, sibling parallelism, build coalescing, and invalidation upgrade.
 import threading

@@ -2,6 +2,7 @@ mod backend;
 mod devices;
 mod diagnostic;
 mod environment;
+mod trace;
 use environment::{
     build_managed_guest, fnv1a_64, manage_cache, parse_mocks_config, project_cache, project_config,
     project_matrix, qemu_config, qemu_settings, validate_environment_config, validate_mocks_in_ir,
@@ -1461,12 +1462,19 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     } else {
         None
     };
+    let _vocab_span = trace::Span::start("cli", "cli.load_vocabulary", json!({}));
     let vocab = semantics::Vocabulary::load(&root)?;
+    drop(_vocab_span);
     if let Some(id) = option("--affected")
         && !vocab.has_operation(id)
     {
         bail!("unknown semantic ID {id}");
     }
+    let _compile_span = trace::Span::start(
+        "cli",
+        "cli.parse_and_resolve",
+        json!({ "paths": paths.len() }),
+    );
     let ir = compile(
         &root,
         CompileInput {
@@ -1481,6 +1489,7 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
         shard,
         flags.contains("--timings"),
     )?;
+    drop(_compile_span);
     if command == "vocabulary" {
         let id = option("--used-by").unwrap();
         let entries = vocab.list("");
@@ -1563,7 +1572,13 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
     {
         let temporary = base.join(format!("build-{}", std::process::id()));
         fs::create_dir_all(&temporary)?;
+        let _gen_span = trace::Span::start(
+            "cli",
+            "cli.generate_ts",
+            json!({ "tests": ir["tests"].as_array().map(Vec::len).unwrap_or(0) }),
+        );
         backend::generate(&temporary, &ir)?;
+        drop(_gen_span);
         fs::write(temporary.join("manifest.json"), key)?;
         if command == "compile" && output.exists() {
             fs::remove_dir_all(&output)?;
@@ -1618,9 +1633,14 @@ fn execute(
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let run_dir = base.join(format!("qemu-run-{}-{nonce}", std::process::id()));
+    let _fp_span = trace::Span::start("cli", "cli.qemu_config_and_fingerprint", json!({}));
     let vm_config = match qemu_config(root, &config, &ir, &run_dir, args, mock_mode) {
-        Ok(settings) => settings,
+        Ok(settings) => {
+            drop(_fp_span);
+            settings
+        }
         Err(error) => {
+            drop(_fp_span);
             eprintln!("{error:#}");
             return Ok(3);
         }
@@ -1653,13 +1673,26 @@ fn execute(
                 .map(|i| &args[i + 1..])
                 .unwrap_or(&[]),
         );
+    let mut pw_span = trace::Span::start(
+        "cli",
+        "cli.playwright_exec",
+        json!({ "max_concurrent": vm_config["max_concurrent"] }),
+    );
     let result = command.status();
+    if let Some(ref mut span) = pw_span {
+        span.set_arg(
+            "exit_code",
+            json!(result.as_ref().ok().and_then(|s| s.code())),
+        );
+    }
+    drop(pw_span);
     let _ = fs::remove_dir_all(run_dir);
     let assertion = fs::read_to_string(&status_path).is_ok_and(|s| s == "assertion");
     let _ = fs::remove_file(status_path);
     if run_options["unsafeArtifacts"] != true {
         let _ = fs::remove_dir_all(base.join(format!("artifacts-{}", std::process::id())));
     }
+    let _prune_span = trace::Span::start("cli", "cli.prune_compiled", json!({}));
     let _ = prune_compiled_cache(
         base,
         Some(output),
@@ -1667,6 +1700,7 @@ fn execute(
         AUTO_PRUNE_MIN_AGE,
         false,
     );
+    drop(_prune_span);
     Ok(match result {
         Ok(status) if status.success() => 0,
         Ok(_) if assertion => 1,
