@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
-import { test, expect, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
+import { test, chromium, devices, type Browser, type CDPSession, type Page } from '@playwright/test';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join as joinPath, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -12,6 +12,59 @@ export { test };
 type Data = Record<string, any>;
 type Context = { baseURL: string; root: string; page?: Page; httpURL: string; guestAdapter?: string; mockControl?: string };
 type Check = () => Promise<void>;
+type VerifyMode = 'polled' | 'unpolled';
+type VerifyLeafEntry = { mode: VerifyMode; run: Check };
+type VerifyStateEntry = { state: string; entries: VerifyEntry[] };
+type VerifyEntry = Check | VerifyLeafEntry | VerifyStateEntry;
+type ReadOptions = { timeout?: number; signal?: AbortSignal };
+
+type OriginSlotState = { active: number; queue: Array<() => void> };
+const originSlots = new Map<string, OriginSlotState>();
+
+async function withOriginSlot<T>(
+  origin: string,
+  limit: number,
+  signal: AbortSignal | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) throw new Error('Observation aborted');
+  let state = originSlots.get(origin);
+  if (!state) {
+    state = { active: 0, queue: [] };
+    originSlots.set(origin, state);
+  }
+  if (state.active >= limit) {
+    await new Promise<void>((resolve, reject) => {
+      const grant = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = state!.queue.indexOf(grant);
+        if (idx !== -1) state!.queue.splice(idx, 1);
+        if (state!.active === 0 && state!.queue.length === 0) originSlots.delete(origin);
+        reject(new Error('Observation aborted'));
+      };
+      state!.queue.push(grant);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  } else {
+    state.active += 1;
+  }
+  try {
+    if (signal?.aborted) throw new Error('Observation aborted');
+    return await fn();
+  } finally {
+    const next = state.queue.shift();
+    if (next) {
+      // Transfer the slot directly to the queued waiter so active never exceeds limit.
+      next();
+    } else {
+      state.active -= 1;
+      if (state.active === 0) originSlots.delete(origin);
+    }
+  }
+}
 
 const runOptions = JSON.parse(process.env.PINBALL_RUN_OPTIONS ?? '{}');
 const redactFilePath = runOptions.redactFile || process.env.PINBALL_REDACT_FILE || '';
@@ -143,7 +196,8 @@ function locator(page: Page, spec: Data): any {
   throw new Error('Missing locator strategy');
 }
 
-async function http(ctx: Context, p: Data, observation: boolean): Promise<unknown> {
+async function http(ctx: Context, p: Data, observation: boolean, opts?: ReadOptions): Promise<unknown> {
+  if (opts?.signal?.aborted) throw new Error('Observation aborted');
   const method = p.method ?? 'GET';
   if (observation && !['GET','HEAD'].includes(method)) throw new Error('Unsafe observation method');
   const target = new URL(p.path, ctx.httpURL ?? ctx.baseURL).href;
@@ -152,72 +206,94 @@ async function http(ctx: Context, p: Data, observation: boolean): Promise<unknow
   const rawHeaders = (p.headers ?? {}) as Record<string, string>;
   const hasOrigin = Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'origin');
   const headers = !observation && !hasOrigin ? { origin: targetOrigin, ...rawHeaders } : rawHeaders;
-  const options = { method, headers, data: p.body, maxRedirects: 0, timeout: p.timeout ?? 2000 };
-  const response = ctx.page
-    ? await ctx.page.request.fetch(target, options)
-    : await fetch(target, {
-        method,
-        headers: { ...(p.body === undefined || typeof p.body === 'string' ? {} : { 'content-type': 'application/json' }), ...headers },
-        body: p.body === undefined ? undefined : typeof p.body === 'string' ? p.body : JSON.stringify(p.body),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(options.timeout),
-      });
-  try {
-    const status = typeof response.status === 'number' ? response.status : response.status();
-    if (!observation) {
-      if (status !== (p.status ?? 200)) throw new Error('Unexpected HTTP status ' + status);
-      if (p.response !== undefined) {
-        // Read this response once. Retrying a mutation could repeat its side effects.
-        let body: unknown;
-        try {
-          body = await response.json();
-        } catch {
-          throw new Error('Expected a JSON response');
+  const baseTimeout = p.timeout ?? 2000;
+  const timeout = opts?.timeout !== undefined ? Math.max(1, Math.min(baseTimeout, opts.timeout)) : baseTimeout;
+  const execute = async (): Promise<unknown> => {
+    if (opts?.signal?.aborted) throw new Error('Observation aborted');
+    const options = { method, headers, data: p.body, maxRedirects: 0, timeout };
+    const timeoutSignal = !ctx.page ? AbortSignal.timeout(timeout) : undefined;
+    const fetchSignal = !ctx.page
+      ? (opts?.signal ? AbortSignal.any([opts.signal, timeoutSignal!]) : timeoutSignal)
+      : undefined;
+    const response = ctx.page
+      ? await ctx.page.request.fetch(target, options)
+      : await fetch(target, {
+          method,
+          headers: { ...(p.body === undefined || typeof p.body === 'string' ? {} : { 'content-type': 'application/json' }), ...headers },
+          body: p.body === undefined ? undefined : typeof p.body === 'string' ? p.body : JSON.stringify(p.body),
+          redirect: 'manual',
+          signal: fetchSignal,
+        });
+    try {
+      const status = typeof response.status === 'number' ? response.status : response.status();
+      if (!observation) {
+        if (status !== (p.status ?? 200)) throw new Error('Unexpected HTTP status ' + status);
+        if (p.response !== undefined) {
+          // Read this response once. Retrying a mutation could repeat its side effects.
+          let body: unknown;
+          try {
+            body = await response.json();
+          } catch {
+            throw new Error('Expected a JSON response');
+          }
+          const { field, equals } = p.response;
+          if (!isDeepStrictEqual(get(body, field), equals)) {
+            throw new Error('HTTP response mismatch at ' + (field || 'root'));
+          }
         }
-        const { field, equals } = p.response;
-        if (!isDeepStrictEqual(get(body, field), equals)) {
-          throw new Error('HTTP response mismatch at ' + (field || 'root'));
-        }
+        return;
       }
-      return;
+      if (p.result === 'status') return status;
+      if (status < 200 || status >= 300) throw new Error('Unexpected HTTP status ' + status);
+      if (p.result === 'text') return response.text();
+      return get(await response.json(), p.field);
+    } finally {
+      if ('dispose' in response) await response.dispose();
+      else if (response.body && !response.bodyUsed) await response.body.cancel();
     }
-    if (p.result === 'status') return status;
-    if (status < 200 || status >= 300) throw new Error('Unexpected HTTP status ' + status);
-    if (p.result === 'text') return response.text();
-    return get(await response.json(), p.field);
-  } finally {
-    if ('dispose' in response) await response.dispose();
-    else if (response.body && !response.bodyUsed) await response.body.cancel();
-  }
+  };
+  return observation ? withOriginSlot(targetOrigin, 64, opts?.signal, execute) : execute();
 }
 
-async function guestOperation(endpoint: string, operation: Data): Promise<unknown> {
-  const response = await fetch(endpoint + '/operation', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(operation),
-    signal: AbortSignal.timeout(operation.timeout ?? 3000),
+async function guestOperation(endpoint: string, operation: Data, opts?: ReadOptions): Promise<unknown> {
+  return withOriginSlot(endpoint, 16, opts?.signal, async () => {
+    const baseTimeout = operation.timeout ?? 3000;
+    const timeout = opts?.timeout !== undefined ? Math.max(1, Math.min(baseTimeout, opts.timeout)) : baseTimeout;
+    const timeoutSignal = AbortSignal.timeout(timeout);
+    const signal = opts?.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+    const response = await fetch(endpoint + '/operation', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(operation),
+      signal,
+    });
+    if (!response.ok) throw new Error('Guest adapter operation failed');
+    return (await response.json()).value;
   });
-  if (!response.ok) throw new Error('Guest adapter operation failed');
-  return (await response.json()).value;
 }
 
-async function sqlite(ctx: Context, p: Data): Promise<unknown> {
+async function sqlite(ctx: Context, p: Data, opts?: ReadOptions): Promise<unknown> {
   if (!ctx.guestAdapter) throw new Error('SQLite and filesystem operations require environment.qemu.guest_adapter_port');
-  return guestOperation(ctx.guestAdapter, p);
+  return guestOperation(ctx.guestAdapter, p, opts);
 }
 
-async function mockControl(ctx: Context, path: string, body?: Data): Promise<Data> {
+async function mockControl(ctx: Context, path: string, body?: Data, opts?: ReadOptions): Promise<Data> {
   if (!ctx.mockControl) throw new Error('Mock operations require [mocks] configuration in pinball.toml');
-  const response = await fetch(ctx.mockControl + path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
+  return withOriginSlot(ctx.mockControl, 16, opts?.signal, async () => {
+    const baseTimeout = 5000;
+    const timeout = opts?.timeout !== undefined ? Math.max(1, Math.min(baseTimeout, opts.timeout)) : baseTimeout;
+    const timeoutSignal = AbortSignal.timeout(timeout);
+    const signal = opts?.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+    const response = await fetch(ctx.mockControl + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error ?? 'Mock control request failed');
+    return payload;
   });
-  const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error ?? 'Mock control request failed');
-  return payload;
 }
 
 function mimeTypeForPath(filePath: string): string {
@@ -280,23 +356,25 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
   });
 }
 
-async function read(ctx: Context, p: Data, readTimeout = 5000): Promise<unknown> {
+async function read(ctx: Context, p: Data, readTimeout = 5000, signal?: AbortSignal, remainingBudgetMs?: number): Promise<unknown> {
+  if (signal?.aborted) throw new Error('Observation aborted');
+  const opts: ReadOptions = { timeout: remainingBudgetMs, signal };
   switch (p.op) {
-    case 'http.read': return http(ctx,p,true);
-    case 'sqlite.read': return sqlite(ctx,p);
+    case 'http.read': return http(ctx,p,true,opts);
+    case 'sqlite.read': return sqlite(ctx,p,opts);
     case 'fs.exists':
     case 'fs.text':
     case 'fs.size':
     case 'fs.modified': {
       if (!ctx.guestAdapter) throw new Error('SQLite and filesystem operations require environment.qemu.guest_adapter_port');
-      return guestOperation(ctx.guestAdapter, p);
+      return guestOperation(ctx.guestAdapter, p, opts);
     }
     case 'mock.count': {
-      const result = await mockControl(ctx, '/query', { service: p.service, method: p.method, path: p.path });
+      const result = await mockControl(ctx, '/query', { service: p.service, method: p.method, path: p.path }, opts);
       return (result.requests as Data[]).length;
     }
     case 'mock.request': {
-      const result = await mockControl(ctx, '/query', { service: p.service, method: p.method, path: p.path });
+      const result = await mockControl(ctx, '/query', { service: p.service, method: p.method, path: p.path }, opts);
       const list = result.requests as Data[];
       const index = p.index ?? -1;
       const resolved = index < 0 ? list.length + index : index;
@@ -400,45 +478,107 @@ function normalize(value: unknown, spec: Data): unknown {
   return integer;
 }
 
+const POLL_INTERVALS = [50, 100, 150, 250];
+
 export async function observe(ctx: Context, n: Data): Promise<void> {
   await test.step(redact(n.phrase ?? n.id), async () => {
     const compare = n.compare;
     const operator = ['equals','contains','matches','greater_than'].find(k => Object.hasOwn(compare,k))!;
     let actual: unknown, expected: unknown = compare[operator], issue = '';
     let attempts = 0;
-    const readTimeout = compare.timeout ? Math.min(1000, compare.timeout) : undefined;
-    const tArgs = traceDir ? { ...currentTestArgs(), id: n.id, op: n.read?.op ?? 'multi', polled: Boolean(compare.timeout) } : {};
+    const pollTimeout = typeof compare.timeout === 'number' && compare.timeout > 0 ? compare.timeout : 0;
+    const tArgs = traceDir ? { ...currentTestArgs(), id: n.id, op: n.read?.op ?? 'multi', polled: pollTimeout > 0 } : {};
     await traced('step', 'step.observe', tArgs, async (a) => {
-      const check = async () => {
+      const check = async (locatorTimeout?: number, signal?: AbortSignal, remainingBudgetMs?: number): Promise<boolean> => {
         attempts += 1;
         try {
-          const evidence = n.read ? { actual: await read(ctx,n.read,readTimeout) } :
-            Object.fromEntries(await Promise.all(Object.entries(n.reads).map(async ([k,p]) => [k,await read(ctx,p as Data,readTimeout)])));
-          if (compare.left && !Object.hasOwn(evidence,compare.left)) throw new Error('Unknown left evidence');
-          if (compare.right && !Object.hasOwn(evidence,compare.right)) throw new Error('Unknown right evidence');
+          const evidence = n.read
+            ? { actual: await read(ctx, n.read, locatorTimeout, signal, remainingBudgetMs) }
+            : Object.fromEntries(await Promise.all(Object.entries(n.reads).map(async ([k, p]) =>
+                [k, await read(ctx, p as Data, locatorTimeout, signal, remainingBudgetMs)])));
+          if (compare.left && !Object.hasOwn(evidence, compare.left)) throw new Error('Unknown left evidence');
+          if (compare.right && !Object.hasOwn(evidence, compare.right)) throw new Error('Unknown right evidence');
           const raw = evidence[compare.left ?? 'actual'];
           actual = raw;
-          expected = compare.right ? normalize(evidence[compare.right],compare) : compare[operator];
-          const normalized = normalize(raw,compare);
+          expected = compare.right ? normalize(evidence[compare.right], compare) : compare[operator];
+          const normalized = normalize(raw, compare);
           issue = '';
           switch (operator) {
-            case 'equals': return isDeepStrictEqual(normalized,expected);
+            case 'equals': return isDeepStrictEqual(normalized, expected);
             case 'contains': return typeof normalized === 'string' && typeof expected === 'string' && normalized.includes(expected);
             case 'matches': return typeof normalized === 'string' && new RegExp(String(expected)).test(normalized);
             case 'greater_than': return typeof normalized === 'number' && typeof expected === 'number' && normalized > expected;
           }
         } catch (error) {
-          issue = error instanceof Error ? redact(error.message.split('\n')[0]) : 'Unavailable evidence';
+          if (!signal?.aborted) {
+            issue = error instanceof Error ? redact(error.message.split('\n')[0]) : 'Unavailable evidence';
+          }
           return false;
         }
+        return false;
       };
+      const fail = () => new Error('PINBALL_FAILURE: ' + n.id + ' at ' + location(n.origin) + ' (' + location(n.source) + ')\n'
+        + '  Expected ' + operator + ' ' + safe(expected) + '\n  Observed ' + safe(actual)
+        + (issue ? '\n  Evidence: ' + issue : ''));
       try {
-        if (compare.timeout) await expect.poll(check,{timeout:compare.timeout,intervals:[50,100,150,250]}).toBe(true);
-        else expect(await check()).toBe(true);
-      } catch {
-        throw new Error('PINBALL_FAILURE: ' + n.id + ' at ' + location(n.origin) + ' (' + location(n.source) + ')\n'
-          + '  Expected ' + operator + ' ' + safe(expected) + '\n  Observed ' + safe(actual)
-          + (issue ? '\n  Evidence: ' + issue : ''));
+        if (pollTimeout > 0) {
+          const controller = new AbortController();
+          const deadline = Date.now() + pollTimeout;
+          let inFlight: Promise<boolean> | undefined;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let passed = false;
+          try {
+            while (true) {
+              const remaining = deadline - Date.now();
+              if (remaining <= 0) break;
+              const locatorTimeout = Math.max(1, Math.min(1000, remaining));
+              inFlight = check(locatorTimeout, controller.signal, remaining);
+              const timedOut = Symbol('timeout');
+              const outcome = await new Promise<boolean | typeof timedOut>(resolve => {
+                timer = setTimeout(() => {
+                  controller.abort();
+                  resolve(timedOut);
+                }, remaining);
+                inFlight!.then(
+                  val => resolve(val),
+                  () => resolve(false),
+                );
+              }).finally(() => {
+                if (timer !== undefined) {
+                  clearTimeout(timer);
+                  timer = undefined;
+                }
+              });
+              if (outcome === timedOut) {
+                await inFlight.catch(() => false);
+                inFlight = undefined;
+                if (issue === '') issue = 'Observation timed out';
+                break;
+              }
+              inFlight = undefined;
+              if (outcome) {
+                passed = true;
+                break;
+              }
+              const interval = POLL_INTERVALS[Math.min(attempts - 1, POLL_INTERVALS.length - 1)];
+              const waitMs = Math.min(interval, deadline - Date.now());
+              if (waitMs <= 0) break;
+              await new Promise<void>(resolve => {
+                timer = setTimeout(() => {
+                  timer = undefined;
+                  resolve();
+                }, waitMs);
+              });
+            }
+          } finally {
+            controller.abort();
+            if (timer !== undefined) clearTimeout(timer);
+            if (inFlight !== undefined) await inFlight.catch(() => {});
+          }
+          if (!passed) throw fail();
+        } else {
+          if (!await check(undefined, undefined, undefined)) throw fail();
+        }
       } finally {
         if (traceDir) a.attempts = attempts;
       }
@@ -1034,16 +1174,121 @@ export async function physicalBranches(
   }
 }
 
-export async function verify(label: string, checks: Check[]): Promise<void> {
-  await test.step(redact(label), async () => {
-    const tArgs = traceDir ? { ...currentTestArgs(), label: sanitizeTraceString(label).slice(0, 80) } : {};
-    await traced('step', 'step.verify', tArgs, async () => {
-      const failures: string[] = [];
-      for (const check of checks) {
-        try { await check(); }
-        catch (error) { failures.push(error instanceof Error ? redact(error.message) : 'Unavailable evidence'); }
+type ClassifiedLeaf = { index: number; mode: VerifyMode; run: Check };
+
+function classifyVerifyEntries(entries: VerifyEntry[]): { leaves: ClassifiedLeaf[]; polled: number; unpolled: number } {
+  const leaves: ClassifiedLeaf[] = [];
+  let polled = 0;
+  let unpolled = 0;
+  const walk = (items: VerifyEntry[]) => {
+    for (const entry of items) {
+      if (typeof entry === 'function') {
+        unpolled += 1;
+        leaves.push({ index: leaves.length, mode: 'unpolled', run: entry });
+      } else if (entry !== null && typeof entry === 'object' && 'state' in entry) {
+        walk(entry.entries);
+      } else {
+        const mode: VerifyMode = entry.mode === 'polled' ? 'polled' : 'unpolled';
+        if (mode === 'polled') polled += 1;
+        else unpolled += 1;
+        leaves.push({ index: leaves.length, mode, run: entry.run });
       }
-      if (failures.length) throw new Error(failures.join('\n'));
+    }
+  };
+  walk(entries);
+  return { leaves, polled, unpolled };
+}
+
+function partitionVerifyWaves(leaves: ClassifiedLeaf[]): ClassifiedLeaf[][] {
+  // [A, B, C(wait), D] wave rule:
+  // Leading instant checks and consecutive waiting checks run together at t=0.
+  // Any instant check written after a waiting check starts the next parallel wave.
+  const waves: ClassifiedLeaf[][] = [];
+  let current: ClassifiedLeaf[] = [];
+  let sawPolled = false;
+  for (const leaf of leaves) {
+    if (leaf.mode === 'polled') {
+      current.push(leaf);
+      sawPolled = true;
+    } else if (sawPolled) {
+      waves.push(current);
+      current = [leaf];
+      sawPolled = false;
+    } else {
+      current.push(leaf);
+    }
+  }
+  if (current.length) waves.push(current);
+  return waves;
+}
+
+export async function verify(label: string, checks: VerifyEntry[]): Promise<void> {
+  await test.step(redact(label), async () => {
+    const { leaves, polled, unpolled } = classifyVerifyEntries(checks);
+    const waves = partitionVerifyWaves(leaves);
+    const tArgs = traceDir
+      ? {
+          ...currentTestArgs(),
+          label: sanitizeTraceString(label).slice(0, 80),
+          checks: leaves.length,
+          waves: waves.length,
+          polled,
+          unpolled,
+        }
+      : {};
+    await traced('step', 'step.verify', tArgs, async () => {
+      const runCheck = async (fn: Check): Promise<string | undefined> => {
+        try {
+          await fn();
+          return undefined;
+        } catch (error) {
+          return error instanceof Error ? redact(error.message) : 'Unavailable evidence';
+        }
+      };
+
+      if (waves.length <= 1) {
+        const runTree = async (nodes: VerifyEntry[]): Promise<string[]> => {
+          const settled = await Promise.allSettled(nodes.map(async (entry): Promise<string[]> => {
+            if (typeof entry === 'function') {
+              const msg = await runCheck(entry);
+              return msg === undefined ? [] : [msg];
+            }
+            if (entry !== null && typeof entry === 'object' && 'state' in entry) {
+              let childFailures: string[] = [];
+              await test.step(redact(entry.state), async () => {
+                childFailures = await runTree(entry.entries);
+                if (childFailures.length) throw new Error(childFailures.join('\n'));
+              }).catch(error => {
+                if (childFailures.length === 0) {
+                  childFailures = [error instanceof Error ? redact(error.message) : 'Unavailable evidence'];
+                }
+              });
+              return childFailures;
+            }
+            const msg = await runCheck(entry.run);
+            return msg === undefined ? [] : [msg];
+          }));
+          const out: string[] = [];
+          for (const result of settled) {
+            if (result.status === 'fulfilled') out.push(...result.value);
+            else out.push(result.reason instanceof Error ? redact(result.reason.message) : 'Unavailable evidence');
+          }
+          return out;
+        };
+        const ordered = await runTree(checks);
+        if (ordered.length) throw new Error(ordered.join('\n'));
+        return;
+      }
+
+      const failures: (string | undefined)[] = new Array(leaves.length);
+      const runLeaf = async (leaf: ClassifiedLeaf) => {
+        failures[leaf.index] = await runCheck(leaf.run);
+      };
+      for (const wave of waves) {
+        await Promise.allSettled(wave.map(runLeaf));
+      }
+      const ordered = failures.filter((msg): msg is string => msg !== undefined);
+      if (ordered.length) throw new Error(ordered.join('\n'));
     });
   });
 }

@@ -16,6 +16,46 @@ versions, the host configuration, and any affected-test filter.
 Playwright owns concurrency, retry attempts, and workers. Each test runs in
 its own isolated QEMU snapshot clone.
 
+### Default concurrent verification
+
+Within any `expect` block, `state` block, or reusable `state` definition
+(including nested states), Pinball executes observations concurrently by
+default via `verify()`. There is no opt-in switch or separate syntax:
+
+- **Strict `state` vs waving `expect`:** The compiler (`src/semantics.rs`)
+  rejects any `state` that calls (directly or transitively) an observation with
+  `compare.timeout` (`STATE_TIMEOUT`; transport `read.timeout` remains allowed),
+  guaranteeing every `state`—including nested reusable states and multi-line
+  `state` blocks—runs flat in a single `Promise.allSettled()` wave at `t = 0`.
+  In `src/backend.rs`, verification blocks emit structured
+  `{ mode: "polled" | "unpolled", run }` and nested `{ state, entries }` trees.
+  At runtime (`runtime/index.ts`), `expect` applies the left-to-right
+  `[A, B, C(wait), D]` wave rule: leading instant checks and consecutive waits
+  run together in parallel at `t = 0`, and any instant check written after a
+  wait begins the next parallel wave once the preceding wait(s) settle. When
+  only one wave exists (all `state`s, bare `Check[]`, pure-instant, pure-polled,
+  or `[A, B, C(wait)]`), `verify()` runs the entire tree in one concurrent
+  `Promise.allSettled()`.
+- **Deterministic reporting and zero leaks:** Every check settles before
+  `verify()` returns, and failures are collected and reported in exact
+  depth-first source order regardless of completion order. Polled reads use a
+  deadline-bounded `AbortController` polling loop (`[50, 100, 150, 250]` ms)
+  so timed-out HTTP, guest-adapter, and mock-control requests abort promptly
+  and cannot leak into later steps or snapshots.
+- **Per-origin transport bounds:** Browser CDP checks remain unbounded, while
+  socket-based observation reads use a signal-aware per-origin semaphore (`64`
+  for `http.read`, `16` for `guestOperation` and `mockControl`) so cold bursts
+  above OS listen backlogs (e.g., macOS `kern.ipc.somaxconn = 128`) do not
+  fail with `ECONNRESET`.
+- **Deferred deduplication:** Parallel execution is kept separate from read
+  deduplication. Because HTTP, SQLite, filesystem, mock, and DOM reads can
+  observe changing state or side effects, Pinball never merges identical reads
+  automatically.
+- **Non-simultaneity caveat:** Independently satisfied eventual assertions
+  do not guarantee that all conditions held simultaneously at a single instant.
+- **Sequential mutations:** `setup`, `do`, `remember`, and actions calling
+  observations remain strictly sequential inside `sequence()`.
+
 The POC keeps a single Rust package. Its ambiguity check deliberately
 rejects intersecting token shapes even when parameter constraints could
 disambiguate them. Vocabulary suggestions use shared literal tokens and

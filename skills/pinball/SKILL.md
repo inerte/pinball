@@ -16,7 +16,18 @@ and existing behavioral files before drafting scenarios.
    calls. If two claims need different evidence, check that difference directly.
 3. Express the user's observable outcome in `.pinball` files. Put
    selectors, requests, and queries in application-owned TOML. Compose
-   existing actions and give repeated groups of checks a state. For file
+   existing actions and give repeated groups of checks a state. Prefer rich
+   reusable states and multi-assertion `expect` blocks: verification blocks
+   run **concurrently by default** with deterministic source-order failure
+   reporting. Keep `state` definitions free of `compare.timeout` (rejected at
+   compile time with `STATE_TIMEOUT`) so every `state` verifies flat at `t = 0`.
+   After an action that triggers async navigation or rendering, wait with an
+   `expect` step immediately before `state` (and inside `expect`, leading
+   instant checks plus consecutive waits run together at `t = 0`, while instant
+   checks after a wait run in parallel once those waits settle). Note that
+   independently satisfied eventual checks do not prove simultaneity at a
+   single instant, and identical reads are never deduplicated automatically.
+   For file
    inputs, use `browser.upload` in an `action` with a project-root-relative
    `path` (and optional `mime_type`); Pinball transfers the file bytes over
    CDP into the guest browser and invalidates dependent branch snapshots when

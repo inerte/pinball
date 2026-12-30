@@ -30,7 +30,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright test validation/flush.spec.mjs
       - run: python3 validation/verify.py
-      - run: pnpm exec playwright test validation/http.spec.mjs validation/remember.spec.mjs
+      - run: pnpm exec playwright test validation/assertions.spec.mjs validation/http.spec.mjs validation/remember.spec.mjs
       - run: python3 validation/physical/guest-adapter-test.py
       - run: python3 validation/physical/cache-test.py
       - run: node --test validation/devices.test.mjs

@@ -42,7 +42,7 @@ See [Experiment 019](experiments/019-integrated-main-baseline.md) and [quiescent
 | 1 | **Set lightweight `restore_path` health endpoint** (instead of `GET /signin` SSR on restored browser) | **`-24–37s` cum** (`~3–5s` wall @ `w=8`) | Low | **High (measured in B)** |
 | 2 | **Validate Batch 2 / Matrix G on Linux KVM CI** (`.github/workflows/linux-kvm-bench.yml`) | Confirm Linux gains + update [machines/gha-ubuntu-latest-kvm.md](machines/gha-ubuntu-latest-kvm.md) | Low | High |
 | 3 | **Benchmark guest-rebuild Draft PR #26 (D2 `cdp-relay.py`) & Draft PR #25 (E2 `managed/init`)** | Unmeasured (requires managed guest build) | Medium | Medium |
-| 4 | **Make concurrent assertions default language behavior (follow-up to open PR #20)** | `step.verify` `-19.8%` med on Emilia; `1.5–26×` on HTTP/dup suites | Medium | High |
+| 4 | **Make concurrent assertions default language behavior (PR #20)** | Emilia **`34.34s → 32.48s` med (-5.4%, 5/5 rounds)**, `step.verify` **`-40.0%` med (`-23.5%` cum)**; synthetic `1..250`: **`6.58×` aggregate (`32.12×` HTTP `n=250`)**; dedupe deferred | Medium | **Measured (PR #20)** |
 | 5 | **Benchmark on high-core hosts** (M5 Max 128 GiB, AWS KVM c7i/c8i) and revisit LPT (`c052cea`) at `w>=16` | Real data points for the ≤10s model | Low | High |
 
 ## Workload / Config Wins (Emilia)

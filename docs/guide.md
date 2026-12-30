@@ -21,8 +21,32 @@ expect
 
 Each phrase resolves in its own context. Setup establishes prerequisites.
 Actions exercise the application interface. States run every named check.
-Each `expect` phrase binds one observation. Use `state` to invoke a state definition. An observation failure prevents
-later steps and reports each failed check in the block.
+Each `expect` phrase binds one observation. Use `state` to invoke a state
+definition. Verification blocks run **concurrently by default**—no special
+syntax or switch is needed:
+- **`state` (strictly flat `t = 0` parallel):** Every check inside a `state`
+  definition, nested reusable `state`, or multi-line `state` block starts
+  concurrently at `t = 0`. Observations with a polling `compare.timeout` are
+  rejected inside `state` at compile time (`STATE_TIMEOUT`). When an action
+  triggers an async transition, wait with an `expect` step immediately before
+  invoking `state`.
+- **`expect` (`[A, B, C(wait), D]` parallel waves):** Within an `expect`
+  block, leading instant checks (no `compare.timeout`) and consecutive
+  waiting checks (`compare.timeout > 0`) start together in parallel at `t = 0`.
+  Any instant check written *after* a waiting check starts the next parallel
+  wave once the preceding wait(s) settle, so checks like absence of an alert
+  banner inspect the settled state rather than a pre-transition page.
+- Every assertion failure is collected and reported in deterministic source
+  order regardless of completion order.
+- An observation failure prevents subsequent steps (`do`, `remember`, or later
+  `expect`/`state` blocks) from running.
+- `setup`, `do`, and `remember` remain strictly sequential.
+- **Temporal note:** Independently satisfied eventual assertions do not prove
+  that all conditions were simultaneously true at a single instant. Stronger
+  temporal or explicit wait semantics may be added later.
+- **Read independence:** Identical reads within the same verification block are
+  executed independently (never deduplicated automatically), so changing HTTP,
+  SQLite, filesystem, mock, or DOM values are faithfully observed.
 
 A matrix goes before the first executable step. The supported dimensions are
 `browser` (`Chromium` and `Firefox`), `appearance` (`light` and `dark`), and
@@ -69,7 +93,9 @@ checks = [{ call = "receipt-exists" }]
 ```
 
 Reference it with `state The export is ready`. Every observation in the
-state runs each time it appears.
+state (including nested reusable states) starts concurrently at `t = 0`.
+Observations with `compare.timeout` are forbidden inside `state`
+(`STATE_TIMEOUT`); transport-level `read.timeout` remains allowed.
 
 Use `params = { name = "quoted" }` to type a `{name}` placeholder. Each
 placeholder occupies one whitespace-delimited token or one JSON string.
@@ -96,8 +122,14 @@ An observation uses either `read` or a map of named `reads`. Use `left` and
 `right` to select two named reads. The comparison operators are `equals`,
 `contains`, `matches`, and `greater_than`. Equality preserves value types.
 Set `scale` and optional `prefix` to normalize displayed decimal text to an
-integer. Set `timeout` in milliseconds to allow Playwright polling for
-eventually consistent evidence. Omit it for a single read.
+integer. Set `timeout` in milliseconds to allow deadline-bounded polling for
+eventually consistent evidence (using an `AbortController` so timed-out reads
+are canceled and never leak into later steps). Omit `timeout` for a single
+immediate read. Polling `compare.timeout` is allowed in `expect` and `action`
+observations, and forbidden inside `state` (`STATE_TIMEOUT`). Within an
+`expect` block, leading instant checks and consecutive waits run together at
+`t = 0`, and instant checks written after a wait run in parallel once the
+preceding wait(s) settle.
 
 ## Remember a value within a test
 

@@ -186,6 +186,25 @@ steps = [{ call = "save", text = "{text}" }, { call = "memory" }]
     assert 'capability violation' in run(branched, "check", code=2)
     capture.unlink()
 
+    # state definitions cannot call polled observations (compare.timeout).
+    state_timeout = branched / "semantics/state-timeout.toml"
+    state_timeout.write_text("""
+[[operation]]
+id = "polled-check"
+kind = "observation"
+read = { op = "browser.title" }
+compare = { equals = "Ready", timeout = 5000 }
+
+[[operation]]
+id = "bad-state"
+kind = "state"
+phrase = "Bad state"
+checks = [{ call = "polled-check" }]
+""")
+    st_err = json.loads(run(branched, "check", "--json", code=2))
+    assert st_err["code"] == "STATE_TIMEOUT" and "polled-check" in st_err["message"], st_err
+    state_timeout.unlink()
+
     pinball_toml = branched / "pinball.toml"
     original_toml = pinball_toml.read_text()
     pinball_toml.write_text('[environment.qemu]\nmanaged_image = ".pinball/guest"\napp_port = 8080\nready_path = "/health"\nfingerprint_inputs = ["app.mjs"]\n')

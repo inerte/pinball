@@ -21,13 +21,66 @@ fn bound(value: &Value) -> String {
         js(value)
     }
 }
-fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
+fn check_mode_expr(n: &Value) -> String {
+    match n.get("compare").and_then(|c| c.get("timeout")) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => "\"unpolled\"".into(),
+        Some(Value::Number(num)) => {
+            if num.as_f64().is_some_and(|v| v > 0.0) {
+                "\"polled\"".into()
+            } else {
+                "\"unpolled\"".into()
+            }
+        }
+        Some(timeout) => format!(
+            "(t => typeof t === 'number' && t > 0 ? \"polled\" : \"unpolled\")({})",
+            bound(timeout)
+        ),
+    }
+}
+
+fn push_mapping(out: &str, n: &Value, mappings: &mut Vec<Value>) {
     mappings.push(serde_json::json!({
         "generated_line": out.bytes().filter(|b| *b == b'\n').count() + 1,
         "behavior": n["origin"],
         "definition": n["source"],
         "semantic_id": n["id"],
     }));
+}
+
+fn emit_verify_entries(
+    out: &mut String,
+    items: &[Value],
+    indent: usize,
+    mappings: &mut Vec<Value>,
+) {
+    let pad = " ".repeat(indent);
+    for item in items {
+        if item["kind"] == "state" {
+            let label = item.get("phrase").unwrap_or(&item["id"]);
+            push_mapping(out, item, mappings);
+            out.push_str(&format!(
+                "{pad}  {{ state: {}, /* {} */ entries: [\n",
+                js(label),
+                item["id"].as_str().unwrap_or("")
+            ));
+            let children = item["children"].as_array().unwrap();
+            emit_verify_entries(out, children, indent + 2, mappings);
+            out.push_str(&format!("{pad}  ] }},\n"));
+        } else if item["kind"] == "observation" {
+            let mode = check_mode_expr(item);
+            out.push_str(&format!("{pad}  {{ mode: {mode}, run: async () => {{\n"));
+            node(out, item, indent + 4, mappings);
+            out.push_str(&format!("{pad}  }} }},\n"));
+        } else {
+            out.push_str(&format!("{pad}  async () => {{\n"));
+            node(out, item, indent + 4, mappings);
+            out.push_str(&format!("{pad}  }},\n"));
+        }
+    }
+}
+
+fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
+    push_mapping(out, n, mappings);
     let pad = " ".repeat(indent);
     if let Some(p) = n.get("primitive") {
         out.push_str(&format!(
@@ -40,17 +93,19 @@ fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
     } else if n["kind"] == "observation" {
         out.push_str(&format!("{pad}await observe(ctx, {});\n", bound(n)));
     } else {
-        let op = if n["kind"] == "state" {
-            "verify"
-        } else {
-            "sequence"
-        };
+        let is_state = n["kind"] == "state";
+        let op = if is_state { "verify" } else { "sequence" };
         let label = n.get("phrase").unwrap_or(&n["id"]);
         out.push_str(&format!("{pad}await {op}({}, [\n", js(label)));
-        for child in n["children"].as_array().unwrap() {
-            out.push_str(&format!("{pad}  async () => {{\n"));
-            node(out, child, indent + 4, mappings);
-            out.push_str(&format!("{pad}  }},\n"));
+        let children = n["children"].as_array().unwrap();
+        if is_state {
+            emit_verify_entries(out, children, indent, mappings);
+        } else {
+            for child in children {
+                out.push_str(&format!("{pad}  async () => {{\n"));
+                node(out, child, indent + 4, mappings);
+                out.push_str(&format!("{pad}  }},\n"));
+            }
         }
         out.push_str(&format!("{pad}]);\n"));
     }
@@ -59,18 +114,33 @@ fn node(out: &mut String, n: &Value, indent: usize, mappings: &mut Vec<Value>) {
 fn groups(output: &mut String, groups: &Value, indent: usize, mappings: &mut Vec<Value>) {
     let pad = " ".repeat(indent);
     for group in groups.as_array().unwrap() {
-        let op = if group["kind"] == "expect" {
-            "verify"
+        let kind = group["kind"].as_str().unwrap();
+        let ops = group["operations"].as_array().unwrap();
+        if kind == "state" && ops.len() == 1 && ops[0]["kind"] == "state" {
+            let state = &ops[0];
+            let label = state.get("phrase").unwrap_or(&state["id"]);
+            push_mapping(output, state, mappings);
+            output.push_str(&format!(
+                "{pad}await verify({}, /* {} */ [\n",
+                js(label),
+                state["id"].as_str().unwrap_or("")
+            ));
+            let children = state["children"].as_array().unwrap();
+            emit_verify_entries(output, children, indent, mappings);
+            output.push_str(&format!("{pad}]);\n"));
+        } else if matches!(kind, "expect" | "state") {
+            output.push_str(&format!("{pad}await verify({}, [\n", js(&group["kind"])));
+            emit_verify_entries(output, ops, indent, mappings);
+            output.push_str(&format!("{pad}]);\n"));
         } else {
-            "sequence"
-        };
-        output.push_str(&format!("{pad}await {op}({}, [\n", js(&group["kind"])));
-        for operation in group["operations"].as_array().unwrap() {
-            output.push_str(&format!("{pad}  async () => {{\n"));
-            node(output, operation, indent + 4, mappings);
-            output.push_str(&format!("{pad}  }},\n"));
+            output.push_str(&format!("{pad}await sequence({}, [\n", js(&group["kind"])));
+            for operation in ops {
+                output.push_str(&format!("{pad}  async () => {{\n"));
+                node(output, operation, indent + 4, mappings);
+                output.push_str(&format!("{pad}  }},\n"));
+            }
+            output.push_str(&format!("{pad}]);\n"));
         }
-        output.push_str(&format!("{pad}]);\n"));
     }
 }
 
@@ -261,5 +331,207 @@ mod tests {
         assert!(dir.join("case-11.spec.ts").is_file());
         assert!(!dir.join("case-0.spec.ts").is_file());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn obs(id: &str, read: Value, timeout: Option<Value>) -> Value {
+        let mut compare = serde_json::json!({"equals": true});
+        if let Some(t) = timeout {
+            compare["timeout"] = t;
+        }
+        serde_json::json!({
+            "id": id,
+            "kind": "observation",
+            "origin": {"file": "test.pinball", "line": 1, "column": 1},
+            "source": {"file": "sem.toml", "line": 1, "column": 1},
+            "read": read,
+            "compare": compare,
+        })
+    }
+
+    fn state_node(id: &str, phrase: Option<&str>, children: Vec<Value>) -> Value {
+        let mut obj = serde_json::json!({
+            "id": id,
+            "kind": "state",
+            "origin": {"file": "test.pinball", "line": 1, "column": 1},
+            "source": {"file": "sem.toml", "line": 1, "column": 1},
+            "children": children,
+        });
+        if let Some(p) = phrase {
+            obj["phrase"] = serde_json::json!(p);
+        }
+        obj
+    }
+
+    #[test]
+    fn classifies_polled_unpolled_and_dynamic_timeout_modes() {
+        let polled = obs(
+            "p",
+            serde_json::json!({"op": "browser.title"}),
+            Some(serde_json::json!(5000)),
+        );
+        let unpolled = obs(
+            "u",
+            serde_json::json!({"op": "browser.visible", "locator": {"testid": "a"}}),
+            None,
+        );
+        let zero = obs(
+            "z",
+            serde_json::json!({"op": "browser.title"}),
+            Some(serde_json::json!(0)),
+        );
+        let null_t = obs(
+            "n",
+            serde_json::json!({"op": "browser.title"}),
+            Some(Value::Null),
+        );
+        let false_t = obs(
+            "f",
+            serde_json::json!({"op": "browser.title"}),
+            Some(serde_json::json!(false)),
+        );
+        let dyn_t = obs(
+            "d",
+            serde_json::json!({"op": "browser.title"}),
+            Some(serde_json::json!({"$pinballRef": "t", "type": "integer"})),
+        );
+        assert_eq!(check_mode_expr(&polled), "\"polled\"");
+        assert_eq!(check_mode_expr(&unpolled), "\"unpolled\"");
+        assert_eq!(check_mode_expr(&zero), "\"unpolled\"");
+        assert_eq!(check_mode_expr(&null_t), "\"unpolled\"");
+        assert_eq!(check_mode_expr(&false_t), "\"unpolled\"");
+        let dyn_expr = check_mode_expr(&dyn_t);
+        assert!(
+            dyn_expr.contains("values.bind(")
+                && dyn_expr.contains("typeof t === 'number' && t > 0")
+        );
+    }
+
+    #[test]
+    fn emits_nested_verify_trees_without_barriers_or_dedupe_and_preserves_source_maps() {
+        let shell = state_node(
+            "signed-in-shell",
+            None,
+            vec![
+                obs(
+                    "authenticated-session",
+                    serde_json::json!({"op": "http.read", "path": "/api/messages", "result": "status", "timeout": 10000}),
+                    None,
+                ),
+                obs(
+                    "bottom-nav-chat-visible",
+                    serde_json::json!({"op": "browser.visible", "locator": {"role": "link", "name": "Chat"}}),
+                    None,
+                ),
+                obs(
+                    "no-alert-banner",
+                    serde_json::json!({"op": "browser.visible", "locator": {"css": "[role=\"alert\"]"}}),
+                    None,
+                ),
+            ],
+        );
+        let chat = state_node(
+            "chat-page",
+            Some("I am on Chat"),
+            vec![
+                obs(
+                    "page-title",
+                    serde_json::json!({"op": "browser.title"}),
+                    None,
+                ),
+                shell,
+                obs(
+                    "chat-not-sending",
+                    serde_json::json!({"op": "browser.visible", "locator": {"role": "button", "name": "Sending"}}),
+                    None,
+                ),
+            ],
+        );
+        let ir_groups = serde_json::json!([
+            {"kind": "expect", "operations": [
+                obs("lead-instant", serde_json::json!({"op": "browser.visible", "locator": {"testid": "flash"}}), None),
+                obs("wait-ready", serde_json::json!({"op": "browser.title"}), Some(serde_json::json!(15000))),
+                obs("after-wait", serde_json::json!({"op": "browser.visible", "locator": {"css": "[role=\"alert\"]"}}), None),
+            ]},
+            {"kind": "state", "operations": [chat]},
+            {"kind": "do", "operations": [
+                {
+                    "id": "click-then-check",
+                    "kind": "action",
+                    "origin": {"file": "test.pinball", "line": 2, "column": 1},
+                    "source": {"file": "sem.toml", "line": 2, "column": 1},
+                    "children": [
+                        {
+                            "id": "click-it",
+                            "kind": "action",
+                            "origin": {"file": "test.pinball", "line": 2, "column": 1},
+                            "source": {"file": "sem.toml", "line": 3, "column": 1},
+                            "primitive": {"op": "browser.click", "locator": {"testid": "go"}},
+                        },
+                        obs("after-click", serde_json::json!({"op": "browser.visible", "locator": {"testid": "done"}}), None),
+                    ],
+                },
+            ]},
+        ]);
+        let mut out = String::new();
+        let mut mappings = vec![];
+        groups(&mut out, &ir_groups, 2, &mut mappings);
+        assert!(out.contains("await verify(\"I am on Chat\", /* chat-page */ ["));
+        assert!(out.contains("{ state: \"signed-in-shell\", /* signed-in-shell */ entries: ["));
+        assert!(out.contains("await verify(\"expect\", ["));
+        assert!(out.contains("await sequence(\"do\", ["));
+        assert!(out.contains("await sequence(\"click-then-check\", ["));
+        assert!(!out.contains("dedupe"));
+        assert!(!out.contains("barrier"));
+        assert!(!out.contains("readScope"));
+        let lines: Vec<&str> = out.lines().collect();
+        for m in &mappings {
+            let line_no = m["generated_line"].as_u64().unwrap() as usize;
+            let id = m["semantic_id"].as_str().unwrap();
+            assert!(
+                lines[line_no - 1].contains(id),
+                "source map line {line_no} does not contain {id}: {:?}",
+                lines[line_no - 1]
+            );
+        }
+    }
+
+    #[test]
+    fn emits_verify_for_multi_state_group_and_sequence_for_remember_and_setup() {
+        let s1 = state_node(
+            "s-one",
+            Some("First state"),
+            vec![obs("o1", serde_json::json!({"op": "browser.title"}), None)],
+        );
+        let s2 = state_node(
+            "s-two",
+            Some("Second state"),
+            vec![obs("o2", serde_json::json!({"op": "browser.url"}), None)],
+        );
+        let ir_groups = serde_json::json!([
+            {"kind": "setup", "operations": [{
+                "id": "seed",
+                "kind": "setup",
+                "origin": {"file": "t.pinball", "line": 1, "column": 1},
+                "source": {"file": "s.toml", "line": 1, "column": 1},
+                "primitive": {"op": "http.request", "path": "/seed"},
+            }]},
+            {"kind": "remember", "operations": [{
+                "id": "cap",
+                "kind": "value",
+                "as": "orig",
+                "origin": {"file": "t.pinball", "line": 2, "column": 1},
+                "source": {"file": "s.toml", "line": 2, "column": 1},
+                "read": {"op": "browser.title"},
+            }]},
+            {"kind": "state", "operations": [s1, s2]},
+        ]);
+        let mut out = String::new();
+        let mut mappings = vec![];
+        groups(&mut out, &ir_groups, 2, &mut mappings);
+        assert!(out.contains("await sequence(\"setup\", ["));
+        assert!(out.contains("await sequence(\"remember\", ["));
+        assert!(out.contains("await verify(\"state\", ["));
+        assert!(out.contains("{ state: \"First state\", /* s-one */ entries: ["));
+        assert!(out.contains("{ state: \"Second state\", /* s-two */ entries: ["));
     }
 }
