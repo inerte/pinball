@@ -1,0 +1,1498 @@
+{
+ "sha": "91217fd57b22c71145bb5567e8cb4eecf6467791",
+ "workers": 3,
+ "runtime_sha256": {
+  "index.js": "bd1c97b016becf527ee2f8bd042ec81310a8f632725baf0bb42daf3493d5604a",
+  "index.ts": "9f72ef84f40fe2ab3531a1bc70367701c9237b0117e6df28f5d667a24c2dd148",
+  "qemu.py": "5fa83c06366289caa3517341f43efd15574e6c006754421493cc09be703cdd6d",
+  "mock_server.py": "a742ff667437ae5258d7e23f2dea7612e2aea0ef698024ff5c5fade1bc556e6f",
+  "guest-adapter.py": "d4df57a1fd7e727e71301d233d25c6692e980820098ceab75f7b78e5d9f3e63b",
+  "managed_guest.py": "8fb858234f7fa3d760b15506aa63db2aa6d1b671052ed29044f89dc6bf1869de"
+ },
+ "stats": {
+  "count": 2,
+  "total": 153.58,
+  "min": 74.81,
+  "mean": 76.79,
+  "median": 76.79,
+  "p95": 78.57,
+  "max": 78.77
+ },
+ "all_passed": true,
+ "runs": [
+  {
+   "label": "main-w3-warm-r1",
+   "exit_code": 0,
+   "summary_status": "passed",
+   "wall_s": 78.769,
+   "total_runs": 95,
+   "tests_per_sec": 1.206,
+   "by_status": {
+    "passed": 95
+   },
+   "by_environment": {
+    "chromium-light-desktop-chrome": 56,
+    "chromium-light-iphone-15": 39
+   },
+   "snapshots_created": 0,
+   "snapshots_restored": 95,
+   "test_duration_ms": {
+    "count": 95,
+    "total": 226620,
+    "min": 223,
+    "mean": 2385.47,
+    "median": 1832,
+    "p95": 5441.7,
+    "max": 6742
+   },
+   "create_step_ms": {
+    "count": 0
+   },
+   "slowest_tests": [
+    {
+     "title": "Replies to a chat question using a saved memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6742
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6628
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 6317
+    },
+    {
+     "title": "Shows a fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5742
+    },
+    {
+     "title": "Declines generic knowledge questions",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5504
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5415
+    },
+    {
+     "title": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5350
+    },
+    {
+     "title": "A user can navigate across pages using the More menu and bottom bar",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5316
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 5130
+    },
+    {
+     "title": "The administrator can create and edit user memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4918
+    }
+   ],
+   "host_metrics": {
+    "sample_count": 143,
+    "qemu_count_max": 3,
+    "qemu_cpu_pct": {
+     "count": 143,
+     "total": 20684.1,
+     "min": 0.0,
+     "mean": 144.64,
+     "median": 137.2,
+     "p95": 283.45,
+     "max": 352.8
+    },
+    "qemu_rss_mib": {
+     "count": 143,
+     "total": 247926.56,
+     "min": 0.0,
+     "mean": 1733.75,
+     "median": 1809.67,
+     "p95": 2362.5,
+     "max": 2577.0
+    },
+    "total_tracked_cpu_pct": {
+     "count": 143,
+     "total": 26216.2,
+     "min": 7.9,
+     "mean": 183.33,
+     "median": 178.3,
+     "p95": 342.3,
+     "max": 417.4
+    },
+    "mem_free_pct": {
+     "count": 143,
+     "total": 6751,
+     "min": 40,
+     "mean": 47.21,
+     "median": 47,
+     "p95": 51.0,
+     "max": 51
+    },
+    "disk_io_mb_s": {
+     "count": 78,
+     "total": 20877.69,
+     "min": 7.14,
+     "mean": 267.66,
+     "median": 277.13,
+     "p95": 587.87,
+     "max": 823.95
+    },
+    "disk_io_tps": {
+     "count": 78,
+     "total": 877288.0,
+     "min": 220.0,
+     "mean": 11247.28,
+     "median": 10857.5,
+     "p95": 21721.7,
+     "max": 39564.0
+    },
+    "swap_start_mib": 3457.25,
+    "swap_end_mib": 3369.25,
+    "swap_delta_mib": -88.0,
+    "vm_page_size": 16384,
+    "vm_delta": {
+     "Pageins": 1284555,
+     "Pageouts": 575,
+     "Swapins": 5216,
+     "Swapouts": 0,
+     "Compressions": 1062204,
+     "Decompressions": 833415
+    },
+    "pageout_mib": 8.98,
+    "swapout_mib": 0.0
+   },
+   "errors": [],
+   "tests": [
+    {
+     "title": "Admin routes redirect unauthenticated visitors",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3340
+    },
+    {
+     "title": "The administrator can open admin pages",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3971
+    },
+    {
+     "title": "The administrator can inspect messages and email threads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 993
+    },
+    {
+     "title": "The administrator can create and edit user memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4918
+    },
+    {
+     "title": "The administrator can inspect uploaded images",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2335
+    },
+    {
+     "title": "The administrator can inspect events and download connections JSON",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2468
+    },
+    {
+     "title": "The administrator can inspect insights and download insights JSON",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2447
+    },
+    {
+     "title": "The administrator can update a user's proper nouns",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1515
+    },
+    {
+     "title": "Resetting onboarding in admin redirects the user back to onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1043
+    },
+    {
+     "title": "Admin check-in email still delivers when a user turns off periodic check-ins",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1949
+    },
+    {
+     "title": "Admin check-in email generates from memories, delivers via channels worker, and appears in thread detail",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3523
+    },
+    {
+     "title": "Shows a fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3942
+    },
+    {
+     "title": "Replies to a chat question using a saved memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4022
+    },
+    {
+     "title": "Declines generic knowledge questions",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3690
+    },
+    {
+     "title": "Polls until a delayed AI reply arrives",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3651
+    },
+    {
+     "title": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4211
+    },
+    {
+     "title": "Adds a new memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3920
+    },
+    {
+     "title": "Seeded chat history survives reopening",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 683
+    },
+    {
+     "title": "Updates a saved memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4167
+    },
+    {
+     "title": "Connections lists extracted people and filters by search",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1174
+    },
+    {
+     "title": "Events timeline shows extracted events and opens related memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 753
+    },
+    {
+     "title": "Removes a saved memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4277
+    },
+    {
+     "title": "Connections links to filtered Events and clearing the filter restores all events",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1422
+    },
+    {
+     "title": "Ignoring a suggestion moves it to Ignored and Undo restores it",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2552
+    },
+    {
+     "title": "Replying to a suggestion moves it to Answered and sends it to Chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2332
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 6317
+    },
+    {
+     "title": "Insights displays observations and opens related memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 848
+    },
+    {
+     "title": "Edit a memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2191
+    },
+    {
+     "title": "Replying to an insight sends the reply to Chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3040
+    },
+    {
+     "title": "Delete a memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1298
+    },
+    {
+     "title": "Read the original memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 831
+    },
+    {
+     "title": "Search memories filters the list",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 432
+    },
+    {
+     "title": "Cancel deleting a memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 731
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 5130
+    },
+    {
+     "title": "Skipping onboarding prevents reopening onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 581
+    },
+    {
+     "title": "Public pages are available before sign-in",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1518
+    },
+    {
+     "title": "Private routes redirect unauthenticated visitors",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 534
+    },
+    {
+     "title": "A user can navigate across pages using the More menu and bottom bar",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3922
+    },
+    {
+     "title": "Pending onboarding guards private routes and saves full multi-step details",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4368
+    },
+    {
+     "title": "A signed-in user can open private pages",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1223
+    },
+    {
+     "title": "Can attach and remove a photo preview in chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 800
+    },
+    {
+     "title": "Empty signed-in pages render cleanly",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1643
+    },
+    {
+     "title": "Shared photo appears and loads on Photos",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1916
+    },
+    {
+     "title": "Can cancel deleting a photo on Photos",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1554
+    },
+    {
+     "title": "Can delete a photo on Photos",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1578
+    },
+    {
+     "title": "Image APIs require authentication",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 358
+    },
+    {
+     "title": "Image APIs validate missing images and upload payloads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 223
+    },
+    {
+     "title": "A user can update and persist profile settings",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 773
+    },
+    {
+     "title": "Phone verification fails closed when the feature flag is disabled",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 371
+    },
+    {
+     "title": "Voice and dictation APIs require authentication",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 272
+    },
+    {
+     "title": "Audio dictation transcribes uploaded audio and rejects missing files",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 279
+    },
+    {
+     "title": "Audio dictation returns 500 when the transcription provider fails",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 274
+    },
+    {
+     "title": "Shared photo triggers a vision reply and creates a picnic memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3404
+    },
+    {
+     "title": "Live Talk dialog shows a clear error when microphone access is unavailable",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 932
+    },
+    {
+     "title": "Sending a photo includes the prepared WebP image in the OpenAI vision request",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4098
+    },
+    {
+     "title": "Live Talk session lifecycle persists transcripts, archives recording, and renders in Chat and Admin",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1169
+    },
+    {
+     "title": "Shows a fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5742
+    },
+    {
+     "title": "Declines generic knowledge questions",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5504
+    },
+    {
+     "title": "Replies to a chat question using a saved memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6742
+    },
+    {
+     "title": "Polls until a delayed AI reply arrives",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3910
+    },
+    {
+     "title": "Adds a new memory through chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4018
+    },
+    {
+     "title": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5350
+    },
+    {
+     "title": "Seeded chat history survives reopening",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 680
+    },
+    {
+     "title": "Updates a saved memory through chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4356
+    },
+    {
+     "title": "Connections lists extracted people and filters by search",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 361
+    },
+    {
+     "title": "Removes a saved memory through chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4115
+    },
+    {
+     "title": "Events timeline shows extracted events and opens related memories",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1832
+    },
+    {
+     "title": "Connections links to filtered Events and clearing the filter restores all events",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1808
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6628
+    },
+    {
+     "title": "Ignoring a suggestion moves it to Ignored and Undo restores it",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3349
+    },
+    {
+     "title": "Replying to a suggestion moves it to Answered and sends it to Chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3075
+    },
+    {
+     "title": "Insights displays observations and opens related memories",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 2141
+    },
+    {
+     "title": "Edit a memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1393
+    },
+    {
+     "title": "Replying to an insight sends the reply to Chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3087
+    },
+    {
+     "title": "Delete a memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1132
+    },
+    {
+     "title": "Read the original memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 693
+    },
+    {
+     "title": "Search memories filters the list",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 430
+    },
+    {
+     "title": "Cancel deleting a memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 883
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5415
+    },
+    {
+     "title": "Skipping onboarding prevents reopening onboarding",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1540
+    },
+    {
+     "title": "Pending onboarding guards private routes and saves full multi-step details",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4588
+    },
+    {
+     "title": "Public pages are available before sign-in",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1938
+    },
+    {
+     "title": "A user can navigate across pages using the More menu and bottom bar",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5316
+    },
+    {
+     "title": "Private routes redirect unauthenticated visitors",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 441
+    },
+    {
+     "title": "A signed-in user can open private pages",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1075
+    },
+    {
+     "title": "Can attach and remove a photo preview in chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 885
+    },
+    {
+     "title": "Empty signed-in pages render cleanly",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1556
+    },
+    {
+     "title": "Shared photo appears and loads on Photos",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1665
+    },
+    {
+     "title": "Can cancel deleting a photo on Photos",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1917
+    },
+    {
+     "title": "Can delete a photo on Photos",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1435
+    },
+    {
+     "title": "A user can update and persist profile settings",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 981
+    },
+    {
+     "title": "Phone verification fails closed when the feature flag is disabled",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 458
+    },
+    {
+     "title": "Live Talk dialog shows a clear error when microphone access is unavailable",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 950
+    },
+    {
+     "title": "Shared photo triggers a vision reply and creates a picnic memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3177
+    },
+    {
+     "title": "Sending a photo includes the prepared WebP image in the OpenAI vision request",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4148
+    }
+   ],
+   "variant": "main"
+  },
+  {
+   "label": "main-w3-warm-r2",
+   "exit_code": 0,
+   "summary_status": "passed",
+   "wall_s": 74.814,
+   "total_runs": 95,
+   "tests_per_sec": 1.27,
+   "by_status": {
+    "passed": 95
+   },
+   "by_environment": {
+    "chromium-light-desktop-chrome": 56,
+    "chromium-light-iphone-15": 39
+   },
+   "snapshots_created": 0,
+   "snapshots_restored": 95,
+   "test_duration_ms": {
+    "count": 95,
+    "total": 214707,
+    "min": 281,
+    "mean": 2260.07,
+    "median": 1819,
+    "p95": 5101.1,
+    "max": 6648
+   },
+   "create_step_ms": {
+    "count": 0
+   },
+   "slowest_tests": [
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6648
+    },
+    {
+     "title": "Replies to a chat question using a saved memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6388
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 6243
+    },
+    {
+     "title": "Shows a fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5575
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5176
+    },
+    {
+     "title": "Declines generic knowledge questions",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5069
+    },
+    {
+     "title": "A user can navigate across pages using the More menu and bottom bar",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4725
+    },
+    {
+     "title": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4671
+    },
+    {
+     "title": "Updates a saved memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4384
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4379
+    }
+   ],
+   "host_metrics": {
+    "sample_count": 137,
+    "qemu_count_max": 4,
+    "qemu_cpu_pct": {
+     "count": 137,
+     "total": 21314.9,
+     "min": 0.0,
+     "mean": 155.58,
+     "median": 143.2,
+     "p95": 317.12,
+     "max": 379.8
+    },
+    "qemu_rss_mib": {
+     "count": 137,
+     "total": 250017.55,
+     "min": 0.0,
+     "mean": 1824.95,
+     "median": 1919.53,
+     "p95": 2516.47,
+     "max": 2570.44
+    },
+    "total_tracked_cpu_pct": {
+     "count": 137,
+     "total": 26940.6,
+     "min": 0.0,
+     "mean": 196.65,
+     "median": 190.9,
+     "p95": 383.06,
+     "max": 462.0
+    },
+    "mem_free_pct": {
+     "count": 137,
+     "total": 6704,
+     "min": 43,
+     "mean": 48.93,
+     "median": 49,
+     "p95": 51.0,
+     "max": 51
+    },
+    "disk_io_mb_s": {
+     "count": 74,
+     "total": 18824.83,
+     "min": 6.41,
+     "mean": 254.39,
+     "median": 195.26,
+     "p95": 612.71,
+     "max": 829.09
+    },
+    "disk_io_tps": {
+     "count": 74,
+     "total": 788109.0,
+     "min": 221.0,
+     "mean": 10650.12,
+     "median": 8366.5,
+     "p95": 25229.1,
+     "max": 40052.0
+    },
+    "swap_start_mib": 3369.25,
+    "swap_end_mib": 3369.25,
+    "swap_delta_mib": 0.0,
+    "vm_page_size": 16384,
+    "vm_delta": {
+     "Pageins": 1150074,
+     "Pageouts": 77,
+     "Swapins": 20,
+     "Swapouts": 0,
+     "Compressions": 382032,
+     "Decompressions": 278964
+    },
+    "pageout_mib": 1.2,
+    "swapout_mib": 0.0
+   },
+   "errors": [],
+   "tests": [
+    {
+     "title": "Admin routes redirect unauthenticated visitors",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1316
+    },
+    {
+     "title": "The administrator can open admin pages",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2024
+    },
+    {
+     "title": "The administrator can inspect messages and email threads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 819
+    },
+    {
+     "title": "The administrator can create and edit user memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2913
+    },
+    {
+     "title": "The administrator can inspect uploaded images",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2179
+    },
+    {
+     "title": "The administrator can inspect events and download connections JSON",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2261
+    },
+    {
+     "title": "The administrator can inspect insights and download insights JSON",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2297
+    },
+    {
+     "title": "The administrator can update a user's proper nouns",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1159
+    },
+    {
+     "title": "Resetting onboarding in admin redirects the user back to onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 994
+    },
+    {
+     "title": "Admin check-in email still delivers when a user turns off periodic check-ins",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1924
+    },
+    {
+     "title": "Admin check-in email generates from memories, delivers via channels worker, and appears in thread detail",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3690
+    },
+    {
+     "title": "Shows a fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3841
+    },
+    {
+     "title": "Replies to a chat question using a saved memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4099
+    },
+    {
+     "title": "Declines generic knowledge questions",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3781
+    },
+    {
+     "title": "Polls until a delayed AI reply arrives",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3698
+    },
+    {
+     "title": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4182
+    },
+    {
+     "title": "Adds a new memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3921
+    },
+    {
+     "title": "Seeded chat history survives reopening",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 625
+    },
+    {
+     "title": "Updates a saved memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4384
+    },
+    {
+     "title": "Connections lists extracted people and filters by search",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1353
+    },
+    {
+     "title": "Events timeline shows extracted events and opens related memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 744
+    },
+    {
+     "title": "Removes a saved memory through chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4015
+    },
+    {
+     "title": "Connections links to filtered Events and clearing the filter restores all events",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1457
+    },
+    {
+     "title": "Ignoring a suggestion moves it to Ignored and Undo restores it",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2887
+    },
+    {
+     "title": "Replying to a suggestion moves it to Answered and sends it to Chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1897
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 6243
+    },
+    {
+     "title": "Insights displays observations and opens related memories",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1558
+    },
+    {
+     "title": "Edit a memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1278
+    },
+    {
+     "title": "Replying to an insight sends the reply to Chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 2984
+    },
+    {
+     "title": "Delete a memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1026
+    },
+    {
+     "title": "Read the original memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 649
+    },
+    {
+     "title": "Search memories filters the list",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 416
+    },
+    {
+     "title": "Cancel deleting a memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 784
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4379
+    },
+    {
+     "title": "Skipping onboarding prevents reopening onboarding",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 589
+    },
+    {
+     "title": "A user can navigate across pages using the More menu and bottom bar",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3107
+    },
+    {
+     "title": "Public pages are available before sign-in",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1607
+    },
+    {
+     "title": "Private routes redirect unauthenticated visitors",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 558
+    },
+    {
+     "title": "A signed-in user can open private pages",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1048
+    },
+    {
+     "title": "Pending onboarding guards private routes and saves full multi-step details",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 4208
+    },
+    {
+     "title": "Can attach and remove a photo preview in chat",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 724
+    },
+    {
+     "title": "Empty signed-in pages render cleanly",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1819
+    },
+    {
+     "title": "Shared photo appears and loads on Photos",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1880
+    },
+    {
+     "title": "Can cancel deleting a photo on Photos",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1717
+    },
+    {
+     "title": "Can delete a photo on Photos",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1318
+    },
+    {
+     "title": "Image APIs require authentication",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 299
+    },
+    {
+     "title": "Image APIs validate missing images and upload payloads",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 281
+    },
+    {
+     "title": "A user can update and persist profile settings",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 880
+    },
+    {
+     "title": "Phone verification fails closed when the feature flag is disabled",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 418
+    },
+    {
+     "title": "Voice and dictation APIs require authentication",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 370
+    },
+    {
+     "title": "Audio dictation transcribes uploaded audio and rejects missing files",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 390
+    },
+    {
+     "title": "Shared photo triggers a vision reply and creates a picnic memory",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3272
+    },
+    {
+     "title": "Audio dictation returns 500 when the transcription provider fails",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 340
+    },
+    {
+     "title": "Sending a photo includes the prepared WebP image in the OpenAI vision request",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 3946
+    },
+    {
+     "title": "Live Talk dialog shows a clear error when microphone access is unavailable",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1013
+    },
+    {
+     "title": "Live Talk session lifecycle persists transcripts, archives recording, and renders in Chat and Admin",
+     "environment": "chromium-light-desktop-chrome",
+     "status": "passed",
+     "duration_ms": 1259
+    },
+    {
+     "title": "Declines generic knowledge questions",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5069
+    },
+    {
+     "title": "Shows a fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5575
+    },
+    {
+     "title": "Replies to a chat question using a saved memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6388
+    },
+    {
+     "title": "Polls until a delayed AI reply arrives",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3802
+    },
+    {
+     "title": "Shows a localized Portuguese fallback reply when the AI provider returns empty responses",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4671
+    },
+    {
+     "title": "Adds a new memory through chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4198
+    },
+    {
+     "title": "Seeded chat history survives reopening",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 915
+    },
+    {
+     "title": "Updates a saved memory through chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4379
+    },
+    {
+     "title": "Connections lists extracted people and filters by search",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 427
+    },
+    {
+     "title": "Removes a saved memory through chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4316
+    },
+    {
+     "title": "Events timeline shows extracted events and opens related memories",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1857
+    },
+    {
+     "title": "Connections links to filtered Events and clearing the filter restores all events",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 2246
+    },
+    {
+     "title": "Connections discovery hint navigates and stays dismissed across reloads",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 6648
+    },
+    {
+     "title": "Ignoring a suggestion moves it to Ignored and Undo restores it",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3117
+    },
+    {
+     "title": "Replying to a suggestion moves it to Answered and sends it to Chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 2783
+    },
+    {
+     "title": "Insights displays observations and opens related memories",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1951
+    },
+    {
+     "title": "Edit a memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1335
+    },
+    {
+     "title": "Replying to an insight sends the reply to Chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 2815
+    },
+    {
+     "title": "Delete a memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1067
+    },
+    {
+     "title": "Read the original memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 649
+    },
+    {
+     "title": "Search memories filters the list",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 400
+    },
+    {
+     "title": "Cancel deleting a memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 919
+    },
+    {
+     "title": "Add a memory during onboarding",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 5176
+    },
+    {
+     "title": "Skipping onboarding prevents reopening onboarding",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 936
+    },
+    {
+     "title": "Public pages are available before sign-in",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1661
+    },
+    {
+     "title": "Pending onboarding guards private routes and saves full multi-step details",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4241
+    },
+    {
+     "title": "A user can navigate across pages using the More menu and bottom bar",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4725
+    },
+    {
+     "title": "Private routes redirect unauthenticated visitors",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 493
+    },
+    {
+     "title": "Can attach and remove a photo preview in chat",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 857
+    },
+    {
+     "title": "A signed-in user can open private pages",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1203
+    },
+    {
+     "title": "Empty signed-in pages render cleanly",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1702
+    },
+    {
+     "title": "Shared photo appears and loads on Photos",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1830
+    },
+    {
+     "title": "Can cancel deleting a photo on Photos",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1982
+    },
+    {
+     "title": "Can delete a photo on Photos",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1475
+    },
+    {
+     "title": "A user can update and persist profile settings",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 1178
+    },
+    {
+     "title": "Phone verification fails closed when the feature flag is disabled",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 524
+    },
+    {
+     "title": "Live Talk dialog shows a clear error when microphone access is unavailable",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 769
+    },
+    {
+     "title": "Shared photo triggers a vision reply and creates a picnic memory",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 3271
+    },
+    {
+     "title": "Sending a photo includes the prepared WebP image in the OpenAI vision request",
+     "environment": "chromium-light-iphone-15",
+     "status": "passed",
+     "duration_ms": 4337
+    }
+   ],
+   "variant": "main"
+  }
+ ]
+}
