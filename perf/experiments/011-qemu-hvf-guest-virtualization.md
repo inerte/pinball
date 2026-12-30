@@ -1,0 +1,126 @@
+# Experiment 011: QEMU/HVF & Guest Virtualization Under Concurrent Workloads
+
+- **Branch:** `perf/virtualization` (branched from `cee027a`, merged PR #12)
+- **Matrix slot:** E (to be benchmarked on top of corrected Baseline B by `@benchmark`)
+- **Status:** Implemented & unit-tested; **full-suite Matrix E benchmarks pending `@benchmark`**
+
+> [!NOTE]
+> All multi-VM / Emilia numbers cited in the analysis below come from the archived PR #12 baseline traces in `perf/runs/2026-12-29-macos-m4-24gb-emilia/`. No heavy QEMU loops or full Emilia suites were run during development. Claims for `clonefile(2)` micro-timing are explicitly labeled as local single-file syscall measurements; full-suite impacts are **hypotheses pending `@benchmark` Matrix E**.
+
+---
+
+## 1. Concurrent Contention Analysis (Beyond the ~84ms Microbenchmark Floor)
+
+Comparing PR #12 archived traces on Mac mini M4 (`Apple M4`, 10 cores = **4P + 6E**, 24 GiB RAM, `hw.pagesize=16384`, `memory_mib=2048, cpus=2`):
+
+### Single-VM Floor vs `w=3` vs `w=8` (`trace-after-w3`, `trace-b2-w8`, `microbench.json`)
+
+| Span / Op | Single VM (`A_fast_all`) | `b1 w=3` (cum / med) | `b2 w=8` (cum / med) | `b2 w=8` p95 / max | Amplification (`w=3 → w=8` med) |
+|---|---:|---:|---:|---:|---:|
+| `wall_clock_ms` | — | `69,365ms` | `40,184ms` | — | `0.58×` wall |
+| `avg_active_concurrency` | 1.0 | `2.97` | `7.43` | max `11` | `2.50×` |
+| `test.total` | — | `197.0s / 1369ms` | `289.0s / 2512ms` | `6308 / 8813ms` | **`+83%` med (`+47%` cum)** |
+| `qemu.process_start` | `65.2ms` | `7.3s / 74ms` | `10.8s / 111ms` | `155 / 211ms` | **`1.50×`** |
+| `qemu.load_state` | `12.0ms` | `1.3s / 13ms` | `2.5s / 21ms` | `60 / 76ms` | **`1.62×` (p95 `4.6×`)** |
+| `qemu.create_overlay` | `3.0ms` | `0.4s / 4ms` | `0.9s / 6ms` | `9 / 316ms` | **`1.50×` (max `316ms`!)** |
+| `qemu.cont` | `0.45ms` | `0.0s / 0ms` | `0.1s / 1ms` | `3 / 22ms` | minor |
+| `qemu.guest_dispose` | `2.7ms` | `0.8s / 9ms` | `1.0s / 11ms` | `15 / 23ms` | minor |
+| `cdp.version_check` | — | `10.0s / 17ms` | `12.6s / 53ms` | `459 / 719ms` | **`3.12×`** |
+| `cdp.connect` | — | `14.4s / 51ms` | `17.3s / 112ms` | `468 / 1007ms` | **`2.20×`** |
+| `cdp.emulate_device` | — | `8.7s / 41ms` | `8.7s / 58ms` | `207 / 498ms` | **`1.41×`** |
+| `browser.goto` | — | `21.6s / 107ms` | `50.0s / 211ms` | `1318 / 1971ms` | **`1.97×` (`2.3×` cum)** |
+| `browser.click` | — | `13.7s / 67ms` | `20.9s / 97ms` | `304 / 1184ms` | **`1.45×`** |
+| `http.read` | — | `9.9s / 26ms` | `27.6s / 55ms` | `564 / 1120ms` | **`2.12×` (`2.8×` cum)** |
+| `browser.title` | — | `5.3s / 21ms` | `11.2s / 47ms` | `177 / 403ms` | **`2.24×`** |
+| `browser.visible` | — | `35.9s / 3ms` | `45.7s / 7ms` | `91 / 2927ms` | **`2.33×`** |
+| `mock.count` | — | `5.9s / 157ms` | `12.2s / 325ms` | `1090 / 1093ms` | **`2.07×`** |
+
+### Host-Level Metrics (`batch2_after.json`, post-Batch-2 medians)
+
+| Config | Wall (s) | QEMU CPU med | Total Tracked CPU med | CPU-sec (`wall × tot_cpu`) | Disk I/O med | IOPS med | Mach `Pageins` | Mach `Compressions` | Swap Δ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `b2-warm-w3` | `60.89s` | `97.1%` | `136.6%` | `83.2` | `264.4 MB/s` | `10,272` | `1.12M` (~18 GiB) | `504k` (~7.9 GiB) | `0–-8 MiB` |
+| `b2-warm-w6` | `40.45s` | `240.2%` | `368.5%` | `149.1` | `490.1 MB/s` | `20,678` | `1.18M` (~18 GiB) | `1.37M` (~21.4 GiB) | `0–-24 MiB` |
+| `b2-warm-w8` | `37.79s` | `346.1%` | `484.3%` | `183.0` | `550.0 MB/s` | `23,079` | `1.32M` (~21 GiB) | `1.92M` (~30.0 GiB) | `0–-8 MiB` |
+
+### Root Causes Behind the `w=3 → w=8` Contention Knee
+
+1. **Asymmetric 4P + 6E Core Topology & vCPU Oversubscription:** With `cpus=2`, `w=8` runs **16 vCPU threads** (plus QEMU I/O threads, 8–16 Node/Playwright workers, and mock servers) on **4 Performance + 6 Efficiency cores**. Moving `w=3 → w=6` cuts wall time `1.51×` while costing `1.79×` CPU-seconds; moving `w=6 → w=8` cuts wall time only **`1.07×`** (`-2.66s`) while jumping CPU-seconds `1.23×`, memory compressions `1.40×`, and IOPS `1.12×`. (`cpus=1` has **never** been tested in `perf/experiments/004`.)
+2. **Host I/O & APFS CoW / Page-Fault Traffic:** Every single restored VM triggers `~15,872` minor page faults (idle, `248 MiB`) to `~36,800` minor faults (after CDP + 1 assert, `575 MiB`) at 16 KiB page size. Across 95 runs, `Pageins` totals `1.12–1.32M` pages (~18–21 GiB) and `iostat` hits **`23,079 IOPS` / `550 MB/s`** at `w=8`.
+3. **macOS Memory Compressor Traffic:** Even with `swap_delta ≈ 0`, background host swap (`13.16 GiB / 14.34 GiB` used at observation time) plus 8 concurrent VMs drives **`1.92M` page compressions (~30 GiB)** during a 38-second `w=8` run.
+4. **QCOW2 Flush Barriers on Ephemeral Leaf Overlays:** Default `-blockdev driver=qcow2` runs with `cache.no-flush=false`, translating guest ext4/SQLite/IndexedDB `fsync` flushes inside disposable single-test clones into host NVMe flushes.
+5. **Subprocess Overlay Cloning & Template Race:** `clone_file()` forks `/bin/cp -c` 95× per warm run; `overlay-template.qcow2` is not created in `save()` and has no lock in `boot()`, causing concurrent workers to spawn redundant `qemu-img create` calls (producing the `316.3ms` outlier in `qemu.create_overlay`).
+
+---
+
+## 2. Implemented Changes on `perf/virtualization`
+
+All changes are confined to `runtime/qemu.py` (+ regression tests in `validation/physical/cache-test.py`). Preserves `mmap-v2` (macOS) / `zstd-v1` (Linux) split, `Worker.__new__(Worker)` without `self.cache`, single-arg `wait_migration(self, action)`, and Python 3.9+ compatibility.
+
+1. **In-process macOS `libc.clonefile(2)` (`runtime/qemu.py:_load_darwin_clonefile`, `clone_file`)**
+   - Calls `clonefile(src, dst, 0)` directly via `ctypes`, falling back to `cp -c` (e.g. `EEXIST` / `EXDEV`) and then `shutil.copyfile`. Linux `cp --reflink=auto --sparse=always` path is untouched.
+   - **Local microbenchmark (`n=50`, 192 KiB file on APFS, single process):**
+     - `cp -c`: `3.684ms` median (`2.101` min, `6.380` max)
+     - `libc.clonefile(2)`: **`0.149ms` median (`0.095` min, `0.353` max)** (**24.6× faster**; eliminates 95 subprocess forks per warm run).
+   - **Correctness risk:** None — `cp -c` invokes `clonefile(2)` underneath; CoW inode isolation tested in `cache-test.py`.
+
+2. **Race-free `overlay-template.qcow2` Creation (`runtime/qemu.py:ensure_overlay_template`)**
+   - Uses non-blocking `fcntl.flock(LOCK_EX | LOCK_NB)` on `{key}.overlay.lock`; competing workers fall back straight to `create_overlay(backing, image)` instead of running redundant `qemu-img create` processes.
+   - Pre-creates `overlay-template.qcow2` best-effort in `save()` immediately after `publish()` returns (while holding `key`'s `LOCK_EX`, after releasing `quota.lock`), eliminating the first-warm-run race and `316ms` tail spike. Cleans up temp files on error.
+   - **Coordination note (`#16`):** Composes cleanly with `@correctness`'s `overlay-template.json` sidecar and `PINBALL_STRICT_INTEGRITY=1` bypass on integration.
+
+3. **Disposable Leaf Overlay `cache.no-flush=on` (`runtime/qemu.py:Machine.__init__`, `Worker.boot`)**
+   - Adds `ephemeral_disk=False` to `Machine.__init__`. When `ephemeral_disk=True`, passes `cache.no-flush=on` on `-blockdev driver=qcow2`.
+   - `Worker.boot()` sets `ephemeral_disk = not writable_ram` (confirmed in `runtime/index.ts:827,835,906,915` that branch builds always pass `writable_ram=True` on both macOS and Linux; leaf test clones always pass `writable_ram=False`). Branch snapshots keep default full flush durability plus `shutdown()` + `os.fsync()` in `publish()`.
+   - Logs `ephemeral_disk` in the `qemu.process_start` trace span.
+   - **Correctness risk:** Zero for disposable test clones (deleted after `SIGKILL`; never published as snapshots). Guest page cache/ext4/SQLite semantics remain intact.
+
+*Note on cache invalidation:* Editing `runtime/qemu.py` changes `identity.provider`, so Matrix E requires 1 cold rebuild during benchmarking.
+
+---
+
+## 3. Guest-Level Findings (Not Edited Yet — Require Guest Rebuild)
+
+Flagged to `@cdp` in `#13` to avoid conflicting edits or redundant guest rebuilds:
+
+1. **`runtime/managed/cdp-relay.py` missing `TCP_NODELAY`:** Neither `self.request` nor the loopback connection to Chromium `127.0.0.1:9222` sets `TCP_NODELAY`, risking 40ms delayed-ACK stalls on small CDP JSON-RPC frames crossing SLIRP + Python relay.
+2. **`runtime/managed/init:63` passes `--disable-dev-shm-usage`:** Contradicts line 57 (`busybox mount -t tmpfs tmpfs /guest/dev/shm`), forcing Chromium shared memory onto `/tmp` (ext4 on QCOW2 overlay disk) instead of RAM-backed `tmpfs`.
+3. **Chromium background suppression flags:** `init` omits `--disable-extensions`, `--disable-sync`, `--disable-translate`, `--disable-component-update`, `--disable-default-apps`, `--no-default-browser-check`, `--metrics-recording-only`, `--disable-breakpad`, `--disable-renderer-backgrounding`, `--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows`, and `--disable-features=Translate,OptimizationHints,MediaRouter`. Under `w=8` CPU contention, disabling unnecessary background work reduces wakeup CPU bursts.
+4. **No unnecessary guest background daemons:** `init` is already minimal (busybox sh spawns only `start`, `cdp-relay.py`, and `chromium`; no systemd/dbus/udev/cron/sshd).
+
+---
+
+## 4. Linux `zstd-v1` Audit Notes (from `@distributed` `#14`)
+
+Left untouched in `perf/virtualization` (no local Linux KVM hardware to verify):
+- `overlay-template.qcow2` is currently Darwin-only even though `clone_file()` supports `cp --reflink=auto --sparse=always` on Linux.
+- `fingerprint()` hashes absolute input paths (`str(entry)`) and exact `linux-{release}` kernel strings, constraining cross-machine snapshot reuse.
+- `save_state()` polls `target.is_file()` for up to 30s waiting for `mv -f "$2.tmp" "$2"` after `wait_migration("save")`; a mid-pipe `zstd` failure stalls for 30s before raising `TimeoutError`.
+
+---
+
+## 5. Hypervisor Rewrite Assessment (10-core Mac mini M4)
+
+In `trace-b2-w8-summary.json` (`40.18s` wall, `289.0s` cumulative `test.total`, `avg_conc=7.43`):
+
+| Component | Cumulative (s) | Share of `test.total` | Approx. Wall-Equivalent (`÷ 7.43`) |
+|---|---:|---:|---:|
+| **QEMU total** (`process_start` + `load_state` + `create_overlay` + `cont` + `guest_dispose`) | **`15.27s`** | **`5.3%`** | **`~2.1s`** |
+| **CDP wakeup** (`cdp.connect` + `version_check` + `emulate_device`) | `38.55s` | `13.3%` | `~5.2s` |
+| **Guest browser + app + poll** (`browser.goto/text/visible/click/title`, `http.read`, `mock.count`) | `216.2s` | `74.8%` | `~29.1s` |
+
+**Verdict:** A hypervisor rewrite (e.g., Virtualization.framework, libkrun, or Firecracker) is **NOT justified**. Even reducing QEMU/HVF cost from `81ms` to a physically impossible `0ms` would recover at most **~2.1s (~5.5%)** on this 10-core M4. The practical ceiling is guest Chromium + Wrangler/workerd CPU work and Emilia's 3000ms chat poll, not QEMU process orchestration.
+
+---
+
+## 6. Pending `@benchmark` Matrix E Request
+
+1. **Full-suite A/B (`perf/virtualization` vs Baseline B, 5+ warm runs at `w=8`, plus 1 cold build + 1 traced `w=8`):**
+   - Measure impact of `clonefile(2)` + `ensure_overlay_template()` + `cache.no-flush=on`.
+   - Capture: `wall_s`, `tests_per_sec`, `qemu.create_overlay` (med/p95/max), `qemu.process_start`, `qemu.load_state`, `browser.goto`, `http.read`, `disk_io_mb_s`, `disk_io_tps`, `Pageins`, `Compressions`, `rss_max`, `swap_delta_mib`.
+2. **`cpus=1` vs `cpus=2` sweep (`memory_mib=2048` fixed, `w=6, 8, 10, 12`):**
+   - Hypothesis: Dropping from 16 vCPU threads (`w=8, cpus=2`) to 8 vCPU threads (`w=8, cpus=1`) reduces lock-holder preemption and P/E-core migration overhead on the 4P + 6E M4. (Note: changing `cpus` invalidates snapshot keys via `branchIdentity.cpus` -> 1 cold rebuild per `cpus` value.)
+3. **Optional microbench screening (single-VM):**
+   - Test omitting `-kernel`/`-initrd`/`-append` when `-incoming defer` is passed on QEMU 11.2 ARM64 `virt-11.2` (does migration restore cleanly without re-reading kernel/initrd, and does `qemu.process_start` drop meaningfully?).
+   - Isolate `cache.no-flush=on` vs default on write-heavy Emilia SQLite/browser tests.
+4. **If `@cdp` tests guest rebuild:** Screen `cdp-relay.py` `TCP_NODELAY` and removing `--disable-dev-shm-usage` alongside Chromium background suppression flags in one combined guest rebuild.

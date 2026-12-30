@@ -321,3 +321,120 @@ reset_worker.stop(release_slot=False)
 assert reset_worker.mock_server.calls == [], reset_worker.mock_server.calls
 reset_worker.stop(release_slot=True)
 assert reset_worker.mock_server.calls == [{}], reset_worker.mock_server.calls
+
+# Verify clone_file() CoW isolation (in-process clonefile on Darwin + fallback path).
+import platform as _platform
+from qemu import clone_file, ensure_overlay_template
+
+with tempfile.TemporaryDirectory() as temporary:
+    src = Path(temporary) / "src.bin"
+    src.write_bytes(b"pinball-cow-test")
+    dst = Path(temporary) / "dst.bin"
+    clone_file(src, dst)
+    assert dst.read_bytes() == b"pinball-cow-test"
+    assert src.stat().st_ino != dst.stat().st_ino
+    dst.write_bytes(b"modified-clone!!")
+    assert src.read_bytes() == b"pinball-cow-test"
+
+    if _platform.system() == "Darwin":
+        dst2 = Path(temporary) / "dst2.bin"
+        with patch.object(qemu_module, "_DARWIN_CLONEFILE", None):
+            clone_file(src, dst2)
+        assert dst2.read_bytes() == b"pinball-cow-test"
+        assert src.stat().st_ino != dst2.stat().st_ino
+
+# Verify ensure_overlay_template() skips cleanly when lock is held and creates once when free.
+with tempfile.TemporaryDirectory() as temporary:
+    cache = Path(temporary)
+    t_key = "d" * 64
+    t_dir = cache / t_key
+    t_dir.mkdir()
+    t_backing = t_dir / "disk.qcow2"
+    t_backing.write_bytes(b"backing")
+    import fcntl as _fcntl
+    lock_file = cache / f"{t_key}.overlay.lock"
+    with lock_file.open("a") as held:
+        _fcntl.flock(held, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        with patch("qemu.create_overlay", side_effect=AssertionError("Must skip when lock is held")):
+            assert ensure_overlay_template(cache, t_key, t_backing) is None
+
+    def fake_create(backing, target):
+        assert backing == t_backing
+        Path(target).write_bytes(b"tmpl")
+
+    with patch("qemu.create_overlay", side_effect=fake_create) as mock_create:
+        created = ensure_overlay_template(cache, t_key, t_backing)
+        assert created == t_dir / "overlay-template.qcow2" and created.read_bytes() == b"tmpl"
+        assert mock_create.call_count == 1
+        assert ensure_overlay_template(cache, t_key, t_backing) == created
+        assert mock_create.call_count == 1
+
+# Verify Machine.__init__ sets cache.no-flush=on only for ephemeral_disk=True.
+from contextlib import ExitStack as _ExitStack
+
+class FakeProc:
+    def poll(self):
+        return None
+    def terminate(self):
+        pass
+    def kill(self):
+        pass
+    def wait(self, timeout=None):
+        return 0
+
+class FakeControl:
+    def __init__(self, lines):
+        self._lines = list(lines)
+    def __enter__(self):
+        return self
+    def __exit__(self, *_args):
+        pass
+    def write(self, _data):
+        pass
+    def flush(self):
+        pass
+    def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+class FakeSocket:
+    def __init__(self, *_args, **_kwargs):
+        pass
+    def __enter__(self):
+        return self
+    def __exit__(self, *_args):
+        pass
+    def connect(self, _addr):
+        pass
+    def settimeout(self, _timeout):
+        pass
+    def makefile(self, _mode):
+        return FakeControl([b'{"QMP": {}}\n', b'{"return": {}}\n'])
+
+def capture_blockdev(ephemeral_disk):
+    captured = []
+    def fake_popen(cmd, **_kwargs):
+        captured.append(cmd)
+        return FakeProc()
+    cfg = {
+        "cdp_port": 9223,
+        "app_port": 8080,
+        "memory_mib": 2048,
+        "cpus": 2,
+        "kernel": "/k",
+        "initrd": "/i",
+        "kernel_args": "console=ttyAMA0",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        with _ExitStack() as stack, \
+             patch("qemu.free_port", side_effect=[40001, 40002]), \
+             patch("qemu.subprocess.Popen", side_effect=fake_popen), \
+             patch("qemu.socket.socket", side_effect=FakeSocket):
+            qemu_module.Machine(
+                stack, cfg, Path(tmp) / "disk.qcow2", tmp,
+                incoming=True, ephemeral_disk=ephemeral_disk,
+            )
+    cmd = captured[0]
+    return cmd[cmd.index("-blockdev") + 1]
+
+assert "cache.no-flush=on" in capture_blockdev(True)
+assert "cache.no-flush=on" not in capture_blockdev(False)

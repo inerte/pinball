@@ -1,6 +1,8 @@
 """Private worker protocol for Pinball's QEMU provider (macOS HVF and Linux KVM)."""
 import atexit
 from contextlib import ExitStack, contextmanager
+import ctypes
+import ctypes.util
 import fcntl
 import hashlib
 import json
@@ -241,9 +243,34 @@ def rebase_overlay(image, base_disk):
     )
 
 
+def _load_darwin_clonefile():
+    if platform.system() != "Darwin":
+        return None
+    try:
+        libc_path = ctypes.util.find_library("c")
+        if not libc_path:
+            return None
+        libc = ctypes.CDLL(libc_path, use_errno=True)
+        fn = libc.clonefile
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        fn.restype = ctypes.c_int
+        return fn
+    except (OSError, AttributeError):
+        return None
+
+
+_DARWIN_CLONEFILE = _load_darwin_clonefile()
+
+
 def clone_file(source, destination):
     system = platform.system()
     if system == "Darwin":
+        if _DARWIN_CLONEFILE is not None:
+            try:
+                if _DARWIN_CLONEFILE(os.fsencode(source), os.fsencode(destination), 0) == 0:
+                    return
+            except (OSError, TypeError, ValueError):
+                pass
         result = subprocess.run(["cp", "-c", str(source), str(destination)], capture_output=True)
         if result.returncode == 0:
             return
@@ -257,6 +284,31 @@ def clone_file(source, destination):
     shutil.copyfile(source, destination)
 
 
+def ensure_overlay_template(cache, key, backing):
+    """Best-effort, non-blocking APFS overlay template creation (avoids concurrent qemu-img races)."""
+    template = Path(cache) / key / "overlay-template.qcow2"
+    if template.is_file():
+        return template
+    lock_path = Path(cache) / f"{key}.overlay.lock"
+    temp_tmpl = template.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        with lock_path.open("a") as lock_handle:
+            try:
+                fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return template if template.is_file() else None
+            if not template.is_file():
+                create_overlay(backing, temp_tmpl)
+                temp_tmpl.replace(template)
+            return template
+    except (OSError, subprocess.SubprocessError):
+        try:
+            temp_tmpl.unlink()
+        except OSError:
+            pass
+        return template if template.is_file() else None
+
+
 class Machine:
     def __init__(
         self,
@@ -268,6 +320,7 @@ class Machine:
         mock_data_port=None,
         ram_path=None,
         ram_share=False,
+        ephemeral_disk=False,
     ):
         qmp = Path(control_dir) / "qmp"
         services = {"cdp": config["cdp_port"], "http": config["app_port"]}
@@ -307,7 +360,17 @@ class Machine:
                 "-object",
                 f"memory-backend-file,id=mem0,size={config['memory_mib']}M,mem-path={ram_path},share={share_mode}",
             ]
-        with TRACE.span("qemu.process_start", incoming=incoming, shared_ram=self.use_shared_ram) as start_args:
+        with TRACE.span(
+            "qemu.process_start",
+            incoming=incoming,
+            shared_ram=self.use_shared_ram,
+            ephemeral_disk=bool(ephemeral_disk),
+        ) as start_args:
+            blockdev = (
+                f"driver=qcow2,node-name=disk,cache.no-flush=on,file.driver=file,file.filename={image}"
+                if ephemeral_disk
+                else f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}"
+            )
             log = stack.enter_context(tempfile.TemporaryFile())
             self.process = subprocess.Popen([
                 host_info["qemu_bin"], *machine_args,
@@ -316,7 +379,7 @@ class Machine:
                 *(["-incoming", "defer"] if incoming else ["-S"]),
                 "-kernel", config["kernel"],
                 "-initrd", config["initrd"], "-append", config["kernel_args"],
-                "-blockdev", f"driver=qcow2,node-name=disk,file.driver=file,file.filename={image}",
+                "-blockdev", blockdev,
                 "-device", f"{host_info['blk_device']},drive=disk",
                 "-device", f"{host_info['net_device']},netdev=net",
                 "-netdev", "user,id=net,restrict=on," + forwards,
@@ -923,15 +986,8 @@ class Worker:
             with TRACE.span("qemu.create_overlay", from_snapshot=(key is not None)):
                 cloned = False
                 if key is not None and platform.system() == "Darwin":
-                    template = self.cache / key / "overlay-template.qcow2"
-                    if not template.is_file():
-                        try:
-                            temp_tmpl = template.with_suffix(f".{os.getpid()}.tmp")
-                            create_overlay(backing, temp_tmpl)
-                            temp_tmpl.replace(template)
-                        except (OSError, subprocess.SubprocessError):
-                            pass
-                    if template.is_file():
+                    template = ensure_overlay_template(self.cache, key, backing)
+                    if template is not None and template.is_file():
                         try:
                             clone_file(template, image)
                             cloned = image.is_file()
@@ -942,6 +998,9 @@ class Worker:
             control_dir = Path(guest.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="pb-")))
             self.serial_path = control_dir / "serial"
             mock_data_port = self.mock_server.data_port if self.mock_server else None
+            # runtime/index.ts always passes writable_ram=True for snapshot builds on both
+            # macOS and Linux, so writable_ram=False denotes a disposable leaf test clone.
+            ephemeral_disk = not writable_ram
             self.machine = Machine(
                 guest,
                 self.config,
@@ -951,6 +1010,7 @@ class Worker:
                 mock_data_port=mock_data_port,
                 ram_path=ram_path,
                 ram_share=ram_share,
+                ephemeral_disk=ephemeral_disk,
             )
             if vmstate is not None:
                 self.machine.load_state(vmstate)
@@ -1067,6 +1127,8 @@ class Worker:
                                 disk=artifact / "disk.qcow2",
                                 expected_disk=metadata["sha256"],
                             )
+                if platform.system() == "Darwin":
+                    ensure_overlay_template(self.cache, key, artifact / "disk.qcow2")
                 self.acquire_lock(key, metadata["name"], exclusive=False)
         finally:
             self.stop()
