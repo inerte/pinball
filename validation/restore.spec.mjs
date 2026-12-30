@@ -53,6 +53,8 @@ async function createFakeEnv(options = {}) {
     restoreCookies: [],
     emulateMediaStarted: 0,
     emulateMediaDone: 0,
+    attachToTargetStarted: 0,
+    deviceMetricsStarted: 0,
     requestsAfterAbort: 0,
     abortedAt: null,
     workerCommands: [],
@@ -193,6 +195,24 @@ async function createFakeEnv(options = {}) {
               },
             ],
           });
+        } else if (msg.method === 'Target.attachToBrowserTarget') {
+          reply({ sessionId: 'browser-session-1' });
+        } else if (msg.method === 'Target.attachToTarget') {
+          state.attachToTargetStarted += 1;
+          const finish = () => reply({ sessionId: 'cdp-session-1' });
+          if (options.onAttachToTarget) {
+            options.onAttachToTarget(finish, state, socket);
+          } else {
+            finish();
+          }
+        } else if (msg.method === 'Emulation.setDeviceMetricsOverride') {
+          state.deviceMetricsStarted += 1;
+          const finish = () => reply({});
+          if (options.onDeviceMetricsOverride) {
+            options.onDeviceMetricsOverride(finish, state, socket);
+          } else {
+            finish();
+          }
         } else if (msg.method === 'Emulation.setEmulatedMedia') {
           state.emulateMediaStarted += 1;
           const finish = () => {
@@ -553,9 +573,13 @@ test('restore: restore_path failure during delayed emulateMedia cleans up and re
   const env = await createFakeEnv({
     cacheHit: true,
     restorePath: '/auth/session',
-    onEmulateMedia: (finish) => {
-      const timer = setTimeout(finish, 180);
-      timer.unref?.();
+    onEmulateMedia: (finish, state) => {
+      if (state.emulateMediaStarted === 1) {
+        const timer = setTimeout(finish, 180);
+        timer.unref?.();
+      } else {
+        finish();
+      }
     },
     onRestore: (_req, _res, _state, respond) => respond({ status: 401, body: '{"error":"expired"}' }),
     timeoutSeconds: 0.1,
@@ -612,6 +636,179 @@ test('restore: fatal version mismatch aborts slow ready_path promptly with zero 
     assert.equal(env.state.wsUpgrades, 0);
     await waitForSocketsClosed(env.state.sockets);
   } finally {
+    await env.cleanup();
+  }
+});
+
+test('restore: recovered CDP transient failure does not mask ready_path timeout', async () => {
+  const env = await createFakeEnv({
+    cacheHit: true,
+    onVersion: (_req, state, cdpPort) => {
+      if (state.versionRequests <= 2) {
+        return { status: 503, body: { error: 'starting' } };
+      }
+      return {
+        status: 200,
+        body: {
+          Browser: 'Chrome/130.0.0.0',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/browser/fake`,
+        },
+      };
+    },
+    onReady: (_req, _res, _state, respond) => respond({ status: 503 }),
+    timeoutSeconds: 0.35,
+  });
+  try {
+    let leafRan = false;
+    await assert.rejects(
+      () => physicalBranches(cachedBranch, async () => { leafRan = true; }, { name: 'recovered-cdp-ready-timeout' }),
+      err => {
+        assert.match(err.message, /Guest application readiness failed/);
+        assert.doesNotMatch(err.message, /Chromium\/CDP unavailable/);
+        return true;
+      },
+    );
+    assert.equal(leafRan, false, 'leaf must never run when ready_path times out');
+    assert.ok(env.state.wsUpgrades >= 1, 'expected CDP to recover and connect');
+    const failureAttachment = test.info().attachments.find(a => a.name === 'restore failure');
+    assert.ok(failureAttachment, 'expected restore failure attachment');
+    const detail = JSON.parse(failureAttachment.body.toString('utf8'));
+    assert.match(detail.error, /Guest application readiness failed/);
+    assert.doesNotMatch(detail.error, /Chromium\/CDP unavailable/);
+    await waitForSocketsClosed(env.state.sockets);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('restore: recovered CDP transient failure does not mask restore_path failure', async () => {
+  const env = await createFakeEnv({
+    cacheHit: true,
+    restorePath: '/auth/session',
+    onVersion: (_req, state, cdpPort) => {
+      if (state.versionRequests <= 1) {
+        return { status: 503, body: { error: 'starting' } };
+      }
+      return {
+        status: 200,
+        body: {
+          Browser: 'Chrome/130.0.0.0',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/browser/fake`,
+        },
+      };
+    },
+    onRestore: (_req, _res, _state, respond) => respond({ status: 401, body: '{"error":"expired"}' }),
+    timeoutSeconds: 0.35,
+  });
+  try {
+    let leafRan = false;
+    await assert.rejects(
+      () => physicalBranches(cachedBranch, async () => { leafRan = true; }, { name: 'recovered-cdp-restore-401' }),
+      /STOP_AFTER_INVALIDATE/,
+    );
+    assert.equal(leafRan, false, 'leaf must never run when restore_path rejects');
+    assert.ok(env.state.wsUpgrades >= 1, 'expected CDP to recover and connect');
+    const failureAttachment = test.info().attachments.find(a => a.name === 'restore failure');
+    assert.ok(failureAttachment, 'expected restore failure attachment');
+    const detail = JSON.parse(failureAttachment.body.toString('utf8'));
+    assert.match(detail.error, /Guest restore validation failed/);
+    assert.doesNotMatch(detail.error, /Chromium\/CDP unavailable/);
+    await waitForSocketsClosed(env.state.sockets);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('restore: stalled emulateMedia after siblings succeed enforces shared deadline and cleans up', async () => {
+  const env = await createFakeEnv({
+    onEmulateMedia: () => {
+      // Intentionally stall forever.
+    },
+    timeoutSeconds: 0.25,
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      () => physicalBranches([], async () => {}, { name: 'stalled-emulate-media' }),
+      /Chromium\/CDP unavailable/,
+    );
+    const elapsedMs = Date.now() - started;
+    env.state.abortedAt = Date.now();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.ok(elapsedMs < 2000, `expected bounded deadline timeout (<2000ms), took ${elapsedMs}ms`);
+    assert.ok(env.state.emulateMediaStarted >= 1);
+    assert.equal(env.state.emulateMediaDone, 0);
+    assert.equal(env.state.requestsAfterAbort, 0);
+    await waitForSocketsClosed(env.state.sockets);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('restore: stalled newCDPSession after siblings succeed enforces shared deadline and cleans up', async () => {
+  const origUse = test.info().project.use;
+  test.info().project.use = {
+    ...origUse,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent: 'FakeMobile',
+  };
+  const env = await createFakeEnv({
+    onAttachToTarget: () => {
+      // Intentionally stall Target.attachToTarget forever.
+    },
+    timeoutSeconds: 0.25,
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      () => physicalBranches([], async () => {}, { name: 'stalled-new-cdp-session' }),
+      /Chromium\/CDP unavailable/,
+    );
+    const elapsedMs = Date.now() - started;
+    env.state.abortedAt = Date.now();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.ok(elapsedMs < 2000, `expected bounded deadline timeout (<2000ms), took ${elapsedMs}ms`);
+    assert.ok(env.state.attachToTargetStarted >= 1);
+    assert.equal(env.state.requestsAfterAbort, 0);
+    await waitForSocketsClosed(env.state.sockets);
+  } finally {
+    test.info().project.use = origUse;
+    await env.cleanup();
+  }
+});
+
+test('restore: stalled CDP emulation command after siblings succeed enforces shared deadline and cleans up', async () => {
+  const origUse = test.info().project.use;
+  test.info().project.use = {
+    ...origUse,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent: 'FakeMobile',
+  };
+  const env = await createFakeEnv({
+    onDeviceMetricsOverride: () => {
+      // Intentionally stall Emulation.setDeviceMetricsOverride forever.
+    },
+    timeoutSeconds: 0.25,
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      () => physicalBranches([], async () => {}, { name: 'stalled-device-metrics' }),
+      /Chromium\/CDP unavailable/,
+    );
+    const elapsedMs = Date.now() - started;
+    env.state.abortedAt = Date.now();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.ok(elapsedMs < 2000, `expected bounded deadline timeout (<2000ms), took ${elapsedMs}ms`);
+    assert.ok(env.state.deviceMetricsStarted >= 1);
+    assert.equal(env.state.requestsAfterAbort, 0);
+    await waitForSocketsClosed(env.state.sockets);
+  } finally {
+    test.info().project.use = origUse;
     await env.cleanup();
   }
 });

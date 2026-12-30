@@ -40,9 +40,11 @@ vm.boot_rpc
 ### Failure Handling & Cleanup
 
 - **Independent per-component polling (`pollComponent`):** Each component retries only itself on transient errors with an abortable `10ms` backoff against the shared attempt `deadline`, never tearing down already-ready siblings.
+- **Recovered error clearing:** Whenever a component succeeds (including after `cdp.connect` / `cdp.emulate_device` recover from a transient failure), its prior error is deleted from `stageErrors` and the stage is marked completed so recovered retries never mask a real failure in another component.
+- **Independently enforced shared deadline & bounded teardown:** An independent `deadlineTimer` aborts `attemptAbort` at `deadline`, and in-flight Playwright/CDP calls (`connectOverCDP`, `emulateMedia`, `newCDPSession`, `session.send(...)`, and `p.request.get`) are raced against the abort signal (`raceAbort`) with late-resolution cleanup and rejection handlers. Error-path `closeBrowser` bounds `browser.close()` with a 2s timeout so stalled sockets cannot hang teardown. (Happy-path execution is unchanged, so the interleaved Emilia measurements below remain valid.)
 - **Non-retryable fast-fail (`FatalStartupError`):** Browser version mismatch, invalid `webSocketDebuggerUrl`, or `contexts.length !== 1 || pages.length !== 1` immediately aborts sibling requests via `attemptAbort`.
 - **Serialized teardown (`closeBrowser`):** Concurrent abort handlers share a single `closingBrowser` promise so socket closure always finishes before returning or retrying.
-- **Stage-priority diagnostics:** On failure, errors are selected deterministically (`fatalFailure` -> `Chromium/CDP unavailable` -> `Guest application readiness failed` -> `Guest adapter readiness failed` -> `Guest restore validation failed`), and `restoreBranch()` attaches sanitized `{ error }` JSON (`restore failure`) when invalidating a cached branch.
+- **Stage-priority diagnostics:** On failure, errors are selected deterministically from uncompleted stages (`fatalFailure` -> `Chromium/CDP unavailable` -> `Guest application readiness failed` -> `Guest adapter readiness failed` -> `Guest restore validation failed`), and `restoreBranch()` attaches sanitized `{ error }` JSON (`restore failure`) when invalidating a cached branch.
 - **No stale-DOM false positives (PR #23 preserved):** Tests never start until every required component succeeds.
 
 ## Emilia Readiness Endpoint Audit (Zero Production Edits)
@@ -104,7 +106,7 @@ Warm `w = 3` (`created = 0`, mislabeled `w3-cold` because Emilia's snapshot cach
 
 ## Negative Test Coverage (`validation/restore.spec.mjs`)
 
-11 pure-Node tests (using a fake RFC 6455 CDP WebSocket server, HTTP backend, adapter, and fake Python worker) verify correctness under failure:
+16 pure-Node tests (using a fake RFC 6455 CDP WebSocket server, HTTP backend, adapter, and fake Python worker) verify correctness under failure:
 
 1. `connectBrowser`, `ready_check`, and `adapter_check` run concurrently.
 2. Authenticated `restore_path` overlaps `emulate_device`, sends browser cookies, and skips `ready_path`.
@@ -117,6 +119,11 @@ Warm `w = 3` (`created = 0`, mislabeled `w3-cold` because Emilia's snapshot cach
 9. Adapter failure after `connectBrowser` succeeds leaves zero leaked sockets.
 10. `restore_path` failure during delayed `emulateMedia` cleans up and reports the restore stage.
 11. Fatal browser version mismatch aborts slow `ready_path` promptly with zero post-exit requests.
+12. Recovered CDP transient failure (`503x2` then `200`) does not mask `ready_path` timeout on cached branch invalidation.
+13. Recovered CDP transient failure (`503x1` then `200`) does not mask `restore_path` `401` failure on cached branch invalidation.
+14. Stalled `emulateMedia` after all siblings succeed enforces shared deadline promptly and closes sockets.
+15. Stalled `newCDPSession` (`Target.attachToTarget`) after all siblings succeed enforces shared deadline promptly and closes sockets.
+16. Stalled CDP emulation command (`Emulation.setDeviceMetricsOverride`) after all siblings succeed enforces shared deadline promptly and closes sockets.
 
 ## Verdict & Recommendation
 

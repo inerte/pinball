@@ -741,6 +741,28 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.then(value => onLateResolve?.(value), () => {});
+    return Promise.reject(new Error('Startup aborted'));
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      promise.then(value => onLateResolve?.(value), () => {});
+      reject(new Error('Startup aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  });
+}
+
 export function shouldCheckReady(key: string | null, useBrowser: boolean, restorePath?: string): boolean {
   return key === null || !useBrowser || !restorePath;
 }
@@ -766,7 +788,7 @@ export async function physicalBranches(
   let hostBrowser: Browser | undefined;
   let cdpSession: CDPSession | undefined;
   let closingBrowser: Promise<void> | undefined;
-  const closeBrowser = async (detachSession = false, ignoreCloseError = false) => {
+  const closeBrowser = async (detachSession = false, ignoreCloseError = false, timeoutMs = 2000) => {
     if (closingBrowser) {
       await closingBrowser.catch(err => {
         if (!ignoreCloseError) throw err;
@@ -783,7 +805,21 @@ export async function physicalBranches(
         await session?.detach().catch(() => {});
       }
       if (ignoreCloseError) {
-        await browser?.close().catch(() => {});
+        const closePromise = browser?.close().catch(() => {});
+        if (closePromise) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              closePromise,
+              new Promise<void>(resolve => {
+                timer = setTimeout(resolve, timeoutMs);
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
       } else {
         await browser?.close();
       }
@@ -841,8 +877,16 @@ export async function physicalBranches(
       const deadline = Date.now() + config.timeout_seconds * 1000;
       const attemptAbort = new AbortController();
       const stageErrors = new Map<string, unknown>();
+      const scheduledStages = new Set<string>();
+      const completedStages = new Set<string>();
+      let deadlineExpired = false;
       let fatalFailure: { stage: string; cause: unknown } | undefined;
       let retries = 0;
+      const deadlineTimer = setTimeout(() => {
+        deadlineExpired = true;
+        attemptAbort.abort();
+      }, Math.max(1, deadline - Date.now()));
+      deadlineTimer.unref?.();
 
       const recordFatal = (stage: string, cause: unknown) => {
         if (!fatalFailure) fatalFailure = { stage, cause };
@@ -860,6 +904,7 @@ export async function physicalBranches(
         fn: (remainingMs: number, signal: AbortSignal) => Promise<T>,
         localAbort?: AbortController,
       ): Promise<T> => {
+        scheduledStages.add(stage);
         const signal = localAbort ? AbortSignal.any([attemptAbort.signal, localAbort.signal]) : attemptAbort.signal;
         while (true) {
           if (signal.aborted) {
@@ -867,11 +912,15 @@ export async function physicalBranches(
           }
           const remaining = deadline - Date.now();
           if (remaining <= 0) {
+            deadlineExpired = true;
             attemptAbort.abort();
             throw stageErrors.get(stage) ?? new Error(stage + ' timed out');
           }
           try {
-            return await fn(remaining, signal);
+            const result = await fn(remaining, signal);
+            completedStages.add(stage);
+            stageErrors.delete(stage);
+            return result;
           } catch (cause) {
             if (cause instanceof FatalStartupError) {
               recordFatal(stage, cause);
@@ -880,9 +929,11 @@ export async function physicalBranches(
             if (signal.aborted) {
               throw cause;
             }
+            completedStages.delete(stage);
             stageErrors.set(stage, cause);
             const after = deadline - Date.now();
             if (after <= 0) {
+              deadlineExpired = true;
               attemptAbort.abort();
               throw cause;
             }
@@ -899,11 +950,14 @@ export async function physicalBranches(
 
       let page: Page | undefined;
       const tasks: Promise<void>[] = [];
+      let results: PromiseSettledResult<void>[];
+      try {
 
       if (useBrowser) {
         const browserStage = 'Chromium/CDP unavailable';
         tasks.push(
           pollComponent(browserStage, async (rem, signal) => {
+            completedStages.delete(browserStage);
             await closeBrowser(false, true);
             const info = await traced('node', 'cdp.version_check', { ...baseArgs }, async () => {
               const response = await fetchWithBudget(endpoint.cdp + '/json/version', Math.min(key ? 2000 : 1000, rem), signal);
@@ -925,7 +979,11 @@ export async function physicalBranches(
             if (signal.aborted) throw new Error('Startup aborted');
             const p = await traced('node', 'cdp.connect', { ...baseArgs, wsReused: true }, async () => {
               const connectRem = Math.max(1, Math.min(5000, deadline - Date.now()));
-              const browser = await chromium.connectOverCDP(wsEndpoint, { noDefaults: true, timeout: connectRem });
+              const browser = await raceAbort(
+                chromium.connectOverCDP(wsEndpoint, { noDefaults: true, timeout: connectRem }),
+                signal,
+                lateBrowser => { void lateBrowser.close().catch(() => {}); },
+              );
               hostBrowser = browser;
               const contexts = browser.contexts();
               const pages = contexts[0]?.pages() ?? [];
@@ -938,6 +996,7 @@ export async function physicalBranches(
               await closeBrowser(false, true);
               throw new Error('Startup aborted');
             }
+            stageErrors.delete(browserStage);
             const subAbort = new AbortController();
             const onAttemptAbort = () => {
               subAbort.abort();
@@ -954,11 +1013,10 @@ export async function physicalBranches(
                 try {
                   await traced('node', 'cdp.emulate_device', { ...baseArgs }, async () => {
                     const mediaPromise = p.emulateMedia({ colorScheme: use.colorScheme ?? 'light' });
+                    mediaPromise.catch(() => {});
                     if (use.viewport || use.userAgent || use.hasTouch || use.isMobile) {
-                      // Prevent an unhandledRejection if newCDPSession rejects before Promise.all awaits mediaPromise.
-                      mediaPromise.catch(() => {});
                       if (subAbort.signal.aborted) throw new Error('Startup aborted');
-                      const session = await p.context().newCDPSession(p);
+                      const session = await raceAbort(p.context().newCDPSession(p), subAbort.signal);
                       cdpSession = session;
                       const calls: Promise<unknown>[] = [mediaPromise];
                       if (use.viewport) {
@@ -977,11 +1035,16 @@ export async function physicalBranches(
                       if (use.userAgent) {
                         calls.push(session.send('Emulation.setUserAgentOverride', { userAgent: use.userAgent }));
                       }
-                      await Promise.all(calls);
+                      for (const call of calls) call.catch(() => {});
+                      await raceAbort(Promise.all(calls), subAbort.signal);
                     } else {
-                      await mediaPromise;
+                      await raceAbort(mediaPromise, subAbort.signal);
                     }
                   });
+                  if (!subAbort.signal.aborted && !signal.aborted) {
+                    completedStages.add(browserStage);
+                    stageErrors.delete(browserStage);
+                  }
                 } catch (err) {
                   if (!subAbort.signal.aborted && !signal.aborted) {
                     stageErrors.set(browserStage, err);
@@ -994,12 +1057,16 @@ export async function physicalBranches(
               if (key && config.restore_path) {
                 const restoreStage = 'Guest restore validation failed';
                 postConnectTasks.push(
-                  pollComponent(restoreStage, async (restoreRem) => {
+                  pollComponent(restoreStage, async (restoreRem, restoreSignal) => {
                     await traced('node', 'guest.restore_check', { ...baseArgs, path: config.restore_path }, async () => {
-                      const validation = await p.request.get(endpoint.http + config.restore_path, {
-                        timeout: Math.max(1, Math.min(5000, restoreRem)),
-                        maxRedirects: 0,
-                      });
+                      const validation = await raceAbort(
+                        p.request.get(endpoint.http + config.restore_path, {
+                          timeout: Math.max(1, Math.min(5000, restoreRem)),
+                          maxRedirects: 0,
+                        }),
+                        restoreSignal,
+                        lateResponse => { void lateResponse.dispose().catch(() => {}); },
+                      );
                       try {
                         if (!validation.ok()) throw new Error('Guest rejected restored application state');
                       } finally {
@@ -1076,7 +1143,10 @@ export async function physicalBranches(
         attemptAbort.abort();
         throw err;
       }));
-      const results = await Promise.allSettled(wrappedTasks);
+      results = await Promise.allSettled(wrappedTasks);
+      } finally {
+        clearTimeout(deadlineTimer);
+      }
       const anyFailed = results.some(r => r.status === 'rejected');
       if (anyFailed) {
         await closeBrowser(false, true);
@@ -1095,13 +1165,22 @@ export async function physicalBranches(
         if (fatalFailure) {
           throw await startupError(fatalFailure.stage, fatalFailure.cause);
         }
+        const hasRealError = priority.some(candidate => !completedStages.has(candidate) && stageErrors.has(candidate));
+        if (deadlineExpired && !hasRealError) {
+          for (const candidate of priority) {
+            if (scheduledStages.has(candidate) && !completedStages.has(candidate)) {
+              stageErrors.set(candidate, new Error(candidate + ' timed out'));
+            }
+          }
+        }
         for (const candidate of priority) {
-          if (stageErrors.has(candidate)) {
+          if (!completedStages.has(candidate) && stageErrors.has(candidate)) {
             throw await startupError(candidate, stageErrors.get(candidate));
           }
         }
+        const fallbackStage = priority.find(c => scheduledStages.has(c) && !completedStages.has(c)) ?? priority[useBrowser ? 0 : 1];
         const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')!;
-        throw await startupError(priority[useBrowser ? 0 : 1], firstRejected.reason);
+        throw await startupError(fallbackStage, firstRejected.reason);
       }
       if (traceDir) {
         restoreArgs.retries = retries;
