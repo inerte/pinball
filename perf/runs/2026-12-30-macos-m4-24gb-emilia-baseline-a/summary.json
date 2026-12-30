@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "run_id": "2026-12-30-macos-m4-24gb-emilia-baseline-a",
+  "date": "2026-12-30",
+  "machine_id": "macos-m4-24gb",
+  "machine": {
+    "label": "Mac mini M4 (10c, 24 GiB)",
+    "os": "macOS 27.2.1 (26B131)",
+    "arch": "arm64",
+    "cpu": "Apple M4 (4P+6E)",
+    "cores": 10,
+    "ram_gib": 24,
+    "hypervisor": "QEMU 11.2.0 HVF",
+    "storage": "APFS"
+  },
+  "pinball": {
+    "base_sha": "cee027a",
+    "branch": "perf/measurement",
+    "snapshot_format": "mmap-v2"
+  },
+  "workload": {
+    "name": "emilia",
+    "ref": "0fa43fad",
+    "scenarios": 56,
+    "executions": 95,
+    "branches": 9,
+    "snapshots": 18
+  },
+  "entries": [
+    {
+      "label": "Matrix A: cee027a (w=3)",
+      "workers": 3,
+      "cold_s": 113.8,
+      "warm_med_s": 64.06,
+      "warm_min_s": 61.82,
+      "warm_max_s": 66.3,
+      "tests_per_sec": 1.48,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    },
+    {
+      "label": "Matrix A: cee027a (w=8, n=5)",
+      "workers": 8,
+      "cold_s": null,
+      "warm_med_s": 40.63,
+      "warm_min_s": 37.99,
+      "warm_max_s": 43.23,
+      "tests_per_sec": 2.34,
+      "pass_rate": "95/95",
+      "vm_ready_med_ms": null,
+      "guest_footprint_mb": null,
+      "swap_delta_mib": 0.0
+    }
+  ]
+}

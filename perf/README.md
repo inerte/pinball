@@ -16,6 +16,8 @@ Generated automatically from `perf/runs/*/summary.json` by `python3 perf/scripts
 <!-- LEADERBOARD:START -->
 | Run | Machine | Hypervisor / Format | Workload | Config | Cold | Warm Med | Tests/s | VM Ready | Pass Rate |
 |---|---|---|---|---|---:|---:|---:|---:|---:|
+| [2026-12-30](runs/2026-12-30-macos-m4-24gb-emilia-baseline-a/report.md) | [Mac mini M4 (10c, 24 GiB)](machines/macos-m4-24gb.md) | QEMU 11.2.0 HVF (`mmap-v2`) | emilia (56/95) | `Matrix A: cee027a (w=3)` | 113.80s | **64.06s** | 1.48/s | — | 95/95 |
+| [2026-12-30](runs/2026-12-30-macos-m4-24gb-emilia-baseline-a/report.md) | [Mac mini M4 (10c, 24 GiB)](machines/macos-m4-24gb.md) | QEMU 11.2.0 HVF (`mmap-v2`) | emilia (56/95) | `Matrix A: cee027a (w=8, n=5)` | — | **40.63s** | 2.34/s | — | 95/95 |
 | [2026-12-29](runs/2026-12-29-macos-m4-24gb-emilia/report.md) | [Mac mini M4 (10c, 24 GiB)](machines/macos-m4-24gb.md) | QEMU 11.2.0 HVF (`mmap-v2`) | emilia (56/95) | `baseline (w=3)` | 192.95s | **115.39s** | 0.82/s | 144.7ms | 95/95 |
 | [2026-12-29](runs/2026-12-29-macos-m4-24gb-emilia/report.md) | [Mac mini M4 (10c, 24 GiB)](machines/macos-m4-24gb.md) | QEMU 11.2.0 HVF (`mmap-v2`) | emilia (56/95) | `batch1 (w=8)` | 131.95s | **44.07s** | 2.16/s | 81.0ms | 95/95 |
 | [2026-12-29](runs/2026-12-29-macos-m4-24gb-emilia/report.md) | [Mac mini M4 (10c, 24 GiB)](machines/macos-m4-24gb.md) | QEMU 11.2.0 HVF (`mmap-v2`) | emilia (56/95) | `batch2 (w=3)` | 112.62s | **60.89s** | 1.56/s | 81.0ms | 95/95 |
