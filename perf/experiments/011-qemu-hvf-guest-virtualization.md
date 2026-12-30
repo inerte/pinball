@@ -2,10 +2,10 @@
 
 - **Branch:** `perf/virtualization` (branched from `cee027a`, merged PR #12)
 - **Matrix slot:** E (to be benchmarked on top of corrected Baseline B by `@benchmark`)
-- **Status:** Implemented & unit-tested; **full-suite Matrix E benchmarks pending `@benchmark`**
+- **Status:** Implemented, `@verifier`-approved (`#52`), and **Matrix E1 + E3 measured by `@benchmark` (`#43`, `#47`, `#51`)**; E2 (`ffebffc`, Exp 012) remains pending a managed guest rebuild.
 
 > [!NOTE]
-> All multi-VM / Emilia numbers cited in the analysis below come from the archived PR #12 baseline traces in `perf/runs/2026-12-29-macos-m4-24gb-emilia/`. No heavy QEMU loops or full Emilia suites were run during development. Claims for `clonefile(2)` micro-timing are explicitly labeled as local single-file syscall measurements; full-suite impacts are **hypotheses pending `@benchmark` Matrix E**.
+> Section 1 analyzes the archived PR #12 baseline traces in `perf/runs/2026-12-29-macos-m4-24gb-emilia/`. Section 6 reports measured same-window interleaved Matrix E1, E3, and Matrix G results archived on `perf/measurement` (`29048de`) in `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-{e1,e3,g}/`.
 
 ---
 
@@ -113,14 +113,47 @@ In `trace-b2-w8-summary.json` (`40.18s` wall, `289.0s` cumulative `test.total`, 
 
 ---
 
-## 6. Pending `@benchmark` Matrix E Request
+## 6. Measured Results (`@benchmark` Matrix E1, E3 & Matrix G)
 
-1. **Full-suite A/B (`perf/virtualization` vs Baseline B, 5+ warm runs at `w=8`, plus 1 cold build + 1 traced `w=8`):**
-   - Measure impact of `clonefile(2)` + `ensure_overlay_template()` + `cache.no-flush=on`.
-   - Capture: `wall_s`, `tests_per_sec`, `qemu.create_overlay` (med/p95/max), `qemu.process_start`, `qemu.load_state`, `browser.goto`, `http.read`, `disk_io_mb_s`, `disk_io_tps`, `Pageins`, `Compressions`, `rss_max`, `swap_delta_mib`.
-2. **`cpus=1` vs `cpus=2` sweep (`memory_mib=2048` fixed, `w=6, 8, 10, 12`):**
-   - Hypothesis: Dropping from 16 vCPU threads (`w=8, cpus=2`) to 8 vCPU threads (`w=8, cpus=1`) reduces lock-holder preemption and P/E-core migration overhead on the 4P + 6E M4. (Note: changing `cpus` invalidates snapshot keys via `branchIdentity.cpus` -> 1 cold rebuild per `cpus` value.)
-3. **Optional microbench screening (single-VM):**
-   - Test omitting `-kernel`/`-initrd`/`-append` when `-incoming defer` is passed on QEMU 11.2 ARM64 `virt-11.2` (does migration restore cleanly without re-reading kernel/initrd, and does `qemu.process_start` drop meaningfully?).
-   - Isolate `cache.no-flush=on` vs default on write-heavy Emilia SQLite/browser tests.
-4. **If `@cdp` tests guest rebuild:** Screen `cdp-relay.py` `TCP_NODELAY` and removing `--disable-dev-shm-usage` alongside Chromium background suppression flags in one combined guest rebuild.
+Archived on `perf/measurement` (`29048de`): `perf/runs/2026-12-30-macos-m4-24gb-emilia-matrix-{e1,e3,g}/`. All runs were post-restart on Mac mini M4 (10c/24 GiB, `0.0 MiB` swap on all runs except `BE1-w8-warm-r5` `-8.0 MiB` and `G-w8-warm-r5` `-16.0 MiB`), **100% pass rate, 0 failures, 0 flakes**.
+
+### Matrix E1 (`B+E1` `4d86b96` merged as `ec55405` vs `B` `6d89217`, `w=8`, `n=5`, `1,235/1,235` passed)
+
+| Metric | `B` (`6d89217`) | `B+E1` (`4d86b96`) | Delta / Verdict |
+|---|---:|---:|---|
+| Cold (`w=3`) | — | **`106.78s`** (med `2403ms`) | fastest cold recorded |
+| Warm `w=8` wall (med / mean) | `33.90s` / `33.76s` (`33.29–34.12s`) | `33.86s` / `33.84s` (`33.54–34.32s`) | `-0.04s` med / `+0.08s` mean (inside noise) |
+| Traced `qemu.create_overlay` (cum / med / p95 / max) | `555.7ms` / **`5.51ms`** / `8.43ms` / `15.93ms` | **`35.3ms` / `0.27ms` / `0.75ms` / `1.23ms`** | **`-93.6%` (`20.4×` med!)** |
+| Traced `vm.boot_rpc` (cum / med) | `12,240.0ms` / `128.78ms` | **`11,810.6ms` / `123.43ms`** | **`-5.35ms` med** |
+| Traced `qemu.process_start` (cum / med) | `9,567.2ms` / `100.83ms` | `9,614.6ms` / `101.60ms` | unchanged |
+| Traced `qemu.load_state` (cum / med) | `1,775.7ms` / `18.16ms` | `1,808.5ms` / `18.49ms` | unchanged |
+| Disk I/O med / IOPS med | `420.7–452.0 MB/s` / `16,829–18,329` | `440.6–483.7 MB/s` / `18,452–19,127` | no reduction from `cache.no-flush=on` at `w=8` |
+| `Pageins` / `Compressions` | `964k–1.03M` / `381k–879k` | `1.13M–1.20M` / `685k–829k` | higher page-in/compressor activity observed |
+| Peak QEMU RSS (warm) | `5,256–6,986 MiB` | `6,388–7,223 MiB` | `0` swap pressure |
+
+*Cross-window shift note:* Same-commit `B` dropped from `38.02s` (Window #4, `38 GiB` free disk) to `33.90s` (Window #6, `66 GiB` free disk), confirming why same-window interleaved A/B was essential.
+
+*Verdict:* Keep `libc.clonefile(2)` + `ensure_overlay_template()` + `cache.no-flush=on` guard (`8799288` adds `self.ephemeral_disk` rejection in `save()`, which must be cherry-picked into the Matrix G integration commit `b14cbcf`). Overlay creation dropped **`20.4×`** (`5.51ms → 0.27ms`, max `1.23ms`), though `cache.no-flush=on` alone showed zero end-to-end wall win at saturated `w=8` (consistent with QEMU representing only ~5% of total runtime).
+
+### Matrix E3 (`cpus=1` vs `cpus=2` on `B+E1`, `memory_mib=2048`, `1,520/1,520` passed, `0.0 MiB` swap)
+
+| Config | `n` | Cold (s) | Warm Min (s) | Warm Med (s) | Warm Mean (s) | Warm Max (s) | Tests/s | RSS Max (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`cpus=2`, `w=8`** | 5 | `106.78` (E1) | `34.07` | **`34.40`** | `34.61` | `35.70` | **`2.76`** | `6,958` |
+| `cpus=1`, `w=8` | 5 | `137.30` | `37.27` | `37.85` | `37.80` | `38.45` | `2.51` | `7,503` |
+| `cpus=1`, `w=10` | 3 | — | `35.73` | `36.09` | `48.18` | `72.73` | `2.63` | `8,322` |
+
+Per-round interleaved pairs (`w=8`): `c2` beat `c1` in **5/5 rounds** (`+2.75s`, `+2.87s`, `+3.42s`, `+3.54s`, `+3.35s`).
+
+*Verdict (DEAD END — keep `cpus=2`):* Hypothesis rejected cleanly. `cpus=1` is **`+10.0%` slower at `w=8` (`+3.45s` med)** and **`+28.6%` slower cold (`137.30s` vs `106.78s`)**. Even `cpus=1, w=10` (`36.09s` med, `72.73s` outlier, `8.32 GiB` peak RSS) loses to `cpus=2, w=8`. Chromium + Wrangler/workerd inside each guest genuinely benefit from the 2nd vCPU.
+
+### Matrix G Combined (`b14cbcf` = `B+C+D1+E1+H` vs `B`, `w=8`, `n=5`, `1,235/1,235` passed)
+
+- Wall: `B` `33.67s` med (`33.93s` mean) → `G` **`33.10s` med (`33.31s` mean, `-0.57s`, won 4/5 rounds)**; cold `104.34s`.
+- Per-test median duration: `2,021ms` → **`1,797ms` (`-11.1%`)**; p95 `5,643ms` → `5,430ms`.
+- E1 span in Matrix G: `qemu.create_overlay` **`564.8ms` (`5.62ms` med) → `36.9ms` (`0.29ms` med, `19.4×` med, `-93.5%` cum)**.
+
+### Still Pending (Not Runnable on Current `emilia-wt-perf` Host)
+
+- **E2 (`ffebffc`, Exp 012 — `runtime/managed/init` `/dev/shm` + headless Chromium flags):** Requires managed guest rebuild (`.local/isolated` absent in `emilia-wt-perf`).
+- **Optional single-VM screening:** Omitting `-kernel`/`-initrd`/`-append` with `-incoming defer` on QEMU 11.2 ARM64 `virt-11.2`, and isolating `cache.no-flush=on` on write-heavy SQLite fixtures.

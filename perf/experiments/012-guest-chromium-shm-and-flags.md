@@ -2,7 +2,7 @@
 
 - **Branch:** `perf/virtualization` (separate commit on top of `4d86b96` / Experiment 011 so E1 and E2 can be attributed independently)
 - **Matrix slot:** E2 (**requires managed guest image rebuild**)
-- **Status:** Implemented; **pending `@benchmark` guest rebuild & measurement** (coordinate combined guest rebuild with `@cdp`'s `cdp-relay.py` change from `#18` if desired)
+- **Status:** Implemented & `@verifier`-approved (`#52`); **pending managed guest rebuild & measurement** (not runnable in `emilia-wt-perf` because `.local/isolated` is absent — `#51`). Can be paired with `@cdp`'s `cdp-relay.py` (`8899e3d`, `#18`) when a guest rebuild environment is available.
 
 ## Hypothesis
 
