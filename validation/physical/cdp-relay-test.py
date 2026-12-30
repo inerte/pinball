@@ -11,19 +11,13 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 RELAY_SCRIPT = ROOT / "runtime" / "managed" / "cdp-relay.py"
 BACKEND_HOST = "127.0.0.1"
-BACKEND_PORT = 9222
-RELAY_PORT = 9223
 
 
-def assert_port_free(host, port):
+def pick_free_port(host="127.0.0.1"):
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind((host, port))
-    except OSError as exc:
-        raise RuntimeError(
-            "Port %s:%d must be free to run cdp-relay-test.py: %s" % (host, port, exc)
-        )
+        probe.bind((host, 0))
+        return probe.getsockname()[1]
     finally:
         probe.close()
 
@@ -40,25 +34,26 @@ def recv_exact(sock, size):
     return b"".join(chunks)
 
 
-def wait_for_relay(timeout_s=5.0):
+def wait_for_relay(relay_port, timeout_s=5.0):
     deadline = time.monotonic() + timeout_s
     last_err = None
     while time.monotonic() < deadline:
         try:
-            sock = socket.create_connection((BACKEND_HOST, RELAY_PORT), timeout=0.25)
+            sock = socket.create_connection((BACKEND_HOST, relay_port), timeout=0.25)
             sock.close()
             return
         except OSError as exc:
             last_err = exc
             time.sleep(0.05)
-    raise RuntimeError("Relay did not listen on %s:%d: %s" % (BACKEND_HOST, RELAY_PORT, last_err))
+    raise RuntimeError("Relay did not listen on %s:%d: %s" % (BACKEND_HOST, relay_port, last_err))
 
 
 class MockBackend:
-    def __init__(self):
+    def __init__(self, backend_port):
+        self.backend_port = backend_port
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server.bind((BACKEND_HOST, BACKEND_PORT))
+        self.server.bind((BACKEND_HOST, backend_port))
         self.server.listen(16)
         self.server.settimeout(0.2)
         self.stop_event = threading.Event()
@@ -127,21 +122,43 @@ class MockBackend:
 
 
 def main():
-    assert_port_free(BACKEND_HOST, BACKEND_PORT)
-    assert_port_free("0.0.0.0", RELAY_PORT)
+    backend_port = pick_free_port(BACKEND_HOST)
+    relay_port = pick_free_port("0.0.0.0")
+    while relay_port == backend_port:
+        relay_port = pick_free_port("0.0.0.0")
 
-    backend = MockBackend()
+    backend = MockBackend(backend_port)
     backend.start()
+    # Run the unmodified cdp-relay.py script while redirecting only its fixed guest ports
+    # (9222/9223) to ephemeral ports so rapid reruns never collide with TCP TIME_WAIT.
+    launcher = (
+        "import runpy, socket, sys\n"
+        "backend_port = int(sys.argv[2])\n"
+        "relay_port = int(sys.argv[3])\n"
+        "_orig_bind = socket.socket.bind\n"
+        "_orig_connect = socket.create_connection\n"
+        "def _bind(self, address):\n"
+        "    if isinstance(address, tuple) and len(address) == 2 and address[1] == 9223:\n"
+        "        address = (address[0], relay_port)\n"
+        "    return _orig_bind(self, address)\n"
+        "def _connect(address, *args, **kwargs):\n"
+        "    if isinstance(address, tuple) and len(address) == 2 and address[1] == 9222:\n"
+        "        address = (address[0], backend_port)\n"
+        "    return _orig_connect(address, *args, **kwargs)\n"
+        "socket.socket.bind = _bind\n"
+        "socket.create_connection = _connect\n"
+        "runpy.run_path(sys.argv[1], run_name='__main__')\n"
+    )
     relay = subprocess.Popen(
-        [sys.executable, str(RELAY_SCRIPT)],
+        [sys.executable, "-c", launcher, str(RELAY_SCRIPT), str(backend_port), str(relay_port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
     try:
-        wait_for_relay()
+        wait_for_relay(relay_port)
 
         # 1. Bidirectional HTTP-like request/response.
-        with socket.create_connection((BACKEND_HOST, RELAY_PORT), timeout=3.0) as client:
+        with socket.create_connection((BACKEND_HOST, relay_port), timeout=3.0) as client:
             client.sendall(b"GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:9223\r\n\r\n")
             raw = b""
             while b"\r\n\r\n" not in raw:
@@ -153,7 +170,7 @@ def main():
             assert b"Fake/1.0" in rest or b"Fake/1.0" in client.recv(4096)
 
         # 2. Multi-frame small-packet bidirectional streaming (CDP-like JSON frames).
-        with socket.create_connection((BACKEND_HOST, RELAY_PORT), timeout=3.0) as client:
+        with socket.create_connection((BACKEND_HOST, relay_port), timeout=3.0) as client:
             for idx in range(40):
                 frame = ('{"id":%d,"method":"Runtime.evaluate","params":{"expr":"1+%d"}}\n' % (idx, idx)).encode("ascii")
                 client.sendall(frame)
@@ -162,7 +179,7 @@ def main():
 
         # 3. Multiple concurrent connections with distinct payloads (no cross-talk).
         def run_client(client_id):
-            with socket.create_connection((BACKEND_HOST, RELAY_PORT), timeout=3.0) as client:
+            with socket.create_connection((BACKEND_HOST, relay_port), timeout=3.0) as client:
                 for step in range(10):
                     payload = ("client-%d-step-%d-%s\n" % (client_id, step, "x" * (client_id + 5))).encode("ascii")
                     client.sendall(payload)
@@ -176,14 +193,14 @@ def main():
 
         # 4. Client-initiated EOF propagates cleanly to backend.
         backend.client_eof_seen.clear()
-        client = socket.create_connection((BACKEND_HOST, RELAY_PORT), timeout=3.0)
+        client = socket.create_connection((BACKEND_HOST, relay_port), timeout=3.0)
         client.sendall(b"WAIT_EOF\n")
         assert recv_exact(client, len(b"READY\n")) == b"READY\n"
         client.close()
         assert backend.client_eof_seen.wait(timeout=2.0), "backend did not observe client EOF"
 
         # 5. Backend-initiated EOF propagates cleanly to client.
-        with socket.create_connection((BACKEND_HOST, RELAY_PORT), timeout=3.0) as client:
+        with socket.create_connection((BACKEND_HOST, relay_port), timeout=3.0) as client:
             client.settimeout(2.0)
             client.sendall(b"CLOSE_ME\n")
             assert recv_exact(client, len(b"BYE\n")) == b"BYE\n"
