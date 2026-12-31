@@ -220,9 +220,8 @@ def read_helpers(root, entries):
     with ExitStack() as stack:
         directory = os.open(root, flags | os.O_DIRECTORY)
         stack.callback(os.close, directory)
-        for part in ("pinball", "helpers"):
-            directory = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
-            stack.callback(os.close, directory)
+        directory = os.open("helpers", flags | os.O_DIRECTORY, dir_fd=directory)
+        stack.callback(os.close, directory)
         files = {}
         for name, entry in entries.items():
             filename = entry["rel_path"]

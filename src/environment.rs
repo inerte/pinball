@@ -54,9 +54,9 @@ pub fn parse_helpers_config(
             format!("pinball.toml: [helpers].{name} must be a nonempty relative path string")
         })?;
         if rel_path.contains(['/', '\\']) || matches!(rel_path, "." | "..") {
-            bail!("pinball.toml: [helpers].{name} must name one file under pinball/helpers");
+            bail!("pinball.toml: [helpers].{name} must name one file under helpers");
         }
-        let relative = Path::new("pinball/helpers").join(rel_path);
+        let relative = Path::new("helpers").join(rel_path);
         let path = relative.as_path();
         if path.is_absolute()
             || path.components().any(|c| {

@@ -1119,11 +1119,14 @@ export async function physicalBranches(
         );
       }
 
-      for (const [service, stage] of [[endpoint.adapter, 'Guest adapter readiness failed'], [endpoint.helper, 'Guest helper readiness failed']]) {
+      for (const [service, stage, traceName] of [
+        [endpoint.adapter, 'Guest adapter readiness failed', 'guest.adapter_check'],
+        [endpoint.helper, 'Guest helper readiness failed', 'guest.helper_check'],
+      ]) {
         if (!service) continue;
         tasks.push(
           pollComponent(stage, async (rem, signal) => {
-            await traced('node', 'guest.adapter_check', { ...baseArgs }, async () => {
+            await traced('node', traceName, { ...baseArgs }, async () => {
               const ready = await fetchWithBudget(service + '/health', Math.min(key ? 5000 : 1000, rem), signal);
               try {
                 if (!ready.ok) throw new Error(stage);

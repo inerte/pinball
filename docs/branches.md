@@ -93,17 +93,38 @@ identity. Include supporting application files in the bundle and normal
 fingerprint inputs.
 
 On helper-enabled images, the application start script and Chromium run
-as UID/GID 65534 and helpers run as UID/GID 65533. Set permissions during
-`provision` for any application directories the app must write. Use an unprivileged
-application port (1024 or higher). Helpers start
-in their private home directory. The helper runner reserves guest TCP port
-931 and uses Linux cgroup v2 to terminate and drain descendants.
+as UID/GID 65534 and helpers run as UID/GID 65533. The application starts
+in `/app` with a writable home at `/var/lib/pinball/app`. If it needs writable
+working directories under `/app`, create and assign those directories in
+`provision`, which runs as root. Keep executable application files readable
+and avoid transferring ownership of the whole bundle. For example:
 
-A helper's guest-local state can persist in a reusable branch snapshot.
-Each restored clone gets its own writable state. Snapshots can preserve
-sensitive files and sessions, including expired credentials. Use synthetic
-credentials, protect guest images and cache files, and rebuild or invalidate
-snapshots when embedded state expires.
+```sh
+mkdir -p data
+chown 65534:65534 data
+chmod 0700 data
+```
+
+Use an application port of 1024 or higher. Pinball manages Chromium's profile
+permissions. The helper runner reserves guest TCP port 931 and uses Linux
+cgroup v2 to terminate and drain descendants.
+
+Include `pinball.toml` and the registered files under `helpers/` in any
+external CI key that caches managed images. Include the normal bundle,
+provisioning, and platform inputs too. Restore the whole managed image
+directory with its permissions, including the private credential sidecar,
+and restrict cache access to trusted jobs. Run `pinball guest build` after
+restoring the cache so it can verify the build inputs and rebuild as needed.
+
+Helpers share a private home at `/var/lib/pinball/helpers` inside one guest.
+For synthetic session state, write an owner-only file relative to that home,
+use stable names across helpers, and remove expired state when it is no longer
+needed. Helpers start with a restrictive umask. A branch snapshot can include
+the file, so each descendant starts with the captured value and writes to its
+own copy. Use synthetic credentials with lifetimes appropriate for the test,
+and rebuild or invalidate snapshots when they expire. Treat snapshots, guest
+images, and shared caches as sensitive because they can include complete
+sessions and private files.
 
 ## Persistent QEMU environments
 

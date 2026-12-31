@@ -46,6 +46,8 @@ jobs:
             args: "--suite branching --jobs 1"
           - group: helpers
             args: "--suite helpers --jobs 1"
+          - group: helper-browser
+            args: "--suite helper-browser --jobs 1"
           - group: examples
             args: "--suite tasks banking mocks --jobs 2"
     steps:

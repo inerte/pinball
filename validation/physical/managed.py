@@ -542,17 +542,30 @@ expect
     print("managed mock missing-env transport diagnostic passed", flush=True)
 
 
-def check_helpers(scratch, guest_cache=None):
-    project = scratch / "helpers"
+def helper_project(scratch, name, browser=False):
+    project = scratch / name
     project.mkdir()
     example = copy_example("helpers", project)
-    shutil.copytree(example / "pinball", project / "pinball")
+    shutil.copytree(example / "helpers", project / "helpers")
     for filename in ("app.py", "start", "provision", "pinball.toml"):
         shutil.copy2(example / filename, project / filename)
     config = project / "pinball.toml"
     config.write_text(config.read_text().replace('".pinball/guest"', '"guest"') + 'cache = "cache"\n')
+    if browser:
+        provision = project / "provision"
+        provision.write_text(provision.read_text() +
+                             "apt-get -q -y install --no-install-recommends chromium\n")
+        start = project / "start"
+        start.write_text('#!/bin/sh\nset -eu\ntest "$(id -u):$(id -g)" = "65534:65534"\n'
+                         'test -w data\nexec python3 app.py\n')
     bundle = project / "app.tar"
     pack_payload([project / name for name in ("app.py", "start", "provision")], bundle)
+
+    return project, config, bundle
+
+
+def check_helpers(scratch, guest_cache=None):
+    project, config, bundle = helper_project(scratch, "helpers")
 
     def build():
         options = ["--cache", str(guest_cache / "helper-base")] if guest_cache else []
@@ -563,7 +576,7 @@ def check_helpers(scratch, guest_cache=None):
         ("fail", 'print("HELPER_PRIVATE_STDOUT")\nprint("HELPER_PRIVATE_STDERR", file=__import__("sys").stderr)\nraise SystemExit(17)\n'),
         ("slow", 'import subprocess, time\nsubprocess.Popen(["/bin/sleep", "60"], start_new_session=True)\ntime.sleep(60)\n'),
     ):
-        script = project / "pinball" / "helpers" / f"{name}.py"
+        script = project / "helpers" / f"{name}.py"
         script.write_text("#!/usr/bin/env python3\n" + body)
         script.chmod(0o755)
         (project / "semantics" / f"{name}.toml").write_text(
@@ -583,7 +596,7 @@ def check_helpers(scratch, guest_cache=None):
         assert expected in output and "HELPER_PRIVATE_" not in output, output
         assert f"tests/{name}.pinball" in output and f"semantics/{name}.toml" in output, output
 
-    script = project / "pinball/helpers/create-pickup.py"
+    script = project / "helpers/create-pickup.py"
     script.write_text(script.read_text() + "\n# changed helper revision\n")
     _, output = run_cli(project, "run", "tests/pickup.pinball", "--json", code=3)
     assert "registered helpers changed" in output, output
@@ -593,14 +606,68 @@ def check_helpers(scratch, guest_cache=None):
     print("Managed helper execution, cleanup, clone isolation and invalidation passed", flush=True)
 
 
+def check_browser_helpers(scratch, guest_cache=None):
+    project, config, bundle = helper_project(scratch, "helper-browser", browser=True)
+    config.write_text(config.read_text() + '\n[matrix]\ndevice = ["Desktop Chrome"]\n')
+    (project / "semantics/board.toml").write_text("""
+[[operation]]
+id = "open-board"
+kind = "action"
+phrase = "I open the pickup board"
+steps = [{ op = "browser.goto", path = "/" }]
+
+[[operation]]
+id = "create-on-board"
+kind = "action"
+phrase = "I create a pickup from the board"
+steps = [{ op = "browser.click", locator = { role = "button", name = "Create pickup" } }]
+
+[[operation]]
+id = "board-states"
+kind = "observation"
+phrase = "The pickup board shows {states}"
+params = { states = "quoted" }
+read = { op = "browser.text", locator = { testid = "pickups" } }
+compare = { equals = "{states}", timeout = 3000 }
+""")
+    branch = project / "branches/pickup.pinball"
+    branch.write_text(branch.read_text().replace(
+        "do I create a pickup",
+        'do I open the pickup board\nexpect The pickup board shows "No pickups"\n'
+        'do I create a pickup\ndo I open the pickup board\nexpect The pickup board shows "ready"',
+    ))
+    tests = project / "tests/pickup.pinball"
+    text = tests.read_text()
+    for outcome in ("completed", "cancelled"):
+        text = text.replace(f"expect The pickup is {outcome}",
+                            f'expect The pickup is {outcome}\ndo I open the pickup board\n'
+                            f'expect The pickup board shows "{outcome}"\n'
+                            f'do I create a pickup from the board\n'
+                            f'expect The pickup board shows "{outcome}, ready"')
+    # Both clones must start on the captured page before operating on the saved pickup ID.
+    text = text.replace('from "A pickup is ready"\nexpect The pickup is ready',
+                        'from "A pickup is ready"\nexpect The pickup board shows "ready"\nexpect The pickup is ready')
+    tests.write_text(text)
+    options = ["--cache", str(guest_cache / "helper-base")] if guest_cache else []
+    run_cli(project, "guest", "build", "--payload", str(bundle), *options)
+    for cold in (True, False):
+        _, output = run_cli(project, "run", "--json", "--", "--workers=2")
+        cases = [event for event in events(output) if event.get("type") == "test"]
+        assert len(cases) == 2 and all(case["status"] == "passed" for case in cases), output
+        assert output.count("Create snapshot A pickup is ready") == int(cold), output
+        assert output.count("Restore cached branch A pickup is ready") == 2, output
+    print("Managed Chromium helper execution, writable app data and sibling restores passed", flush=True)
+
+
 SUITES = {
     "branching": check_branching,
     "banking": check_banking,
     "tasks": check_tasks,
     "mocks": check_mocks,
     "helpers": check_helpers,
+    "helper-browser": check_browser_helpers,
 }
-SUITE_ORDER = ("branching", "tasks", "banking", "mocks", "helpers")
+SUITE_ORDER = ("branching", "tasks", "banking", "mocks", "helpers", "helper-browser")
 
 
 def warm_shared_downloads():

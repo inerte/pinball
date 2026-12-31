@@ -1,2 +1,5 @@
 #!/bin/sh
 set -eu
+mkdir -p data
+chown 65534:65534 data
+chmod 0700 data

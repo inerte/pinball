@@ -204,7 +204,7 @@ steps = [
 
 Prefer declarative primitives when they express the action. Use a helper for
 application-specific behavior that would otherwise require a framework
-extension. Register an executable file under `pinball/helpers/` in a managed
+extension. Register an executable file under `helpers/` in a managed
 guest project:
 
 ```toml

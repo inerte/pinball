@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
     helper_config.write_text(valid.replace('create-pickup = "create-pickup.py"\n', ""))
     assert "unregistered helper" in run(helpers, "check", code=2)
     helper_config.write_text(valid)
-    executable = helpers / "pinball/helpers/create-pickup.py"
+    executable = helpers / "helpers/create-pickup.py"
     executable.rename(executable.with_suffix(".original"))
     executable.symlink_to(executable.with_suffix(".original"))
     assert "must not traverse symlinks" in run(helpers, "check", code=2)
