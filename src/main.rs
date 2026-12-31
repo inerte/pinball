@@ -4,8 +4,9 @@ mod diagnostic;
 mod environment;
 mod trace;
 use environment::{
-    build_managed_guest, fnv1a_64, manage_cache, parse_mocks_config, project_cache, project_config,
-    project_matrix, qemu_config, qemu_settings, validate_environment_config, validate_mocks_in_ir,
+    build_managed_guest, fnv1a_64, manage_cache, parse_helpers_config, parse_mocks_config,
+    project_cache, project_config, project_matrix, qemu_config, qemu_settings,
+    validate_environment_config, validate_helpers_in_ir, validate_mocks_in_ir,
 };
 mod language;
 mod semantics;
@@ -989,6 +990,7 @@ fn compile(
     }
     let ir = json!({"version":2,"branches":branch_ir,"tests":tests,"provider":"qemu"});
     validate_mocks_in_ir(&config, &ir)?;
+    validate_helpers_in_ir(root, &config, &ir)?;
     Ok(ir)
 }
 fn save_if_missing(path: &Path, body: &str) -> Result<()> {
@@ -1419,13 +1421,17 @@ fn run(args: &[String], json_output: bool) -> Result<u8> {
             root.join(managed_image)
         };
         let cache = option("--cache").map(|path| root.join(path));
-        return match build_managed_guest(
+        let config = project_config(&root)?;
+        let helpers = parse_helpers_config(&root, &config)?;
+        let result = build_managed_guest(
             &root,
             &payload,
             &output,
             option("--browser"),
             cache.as_deref(),
-        ) {
+            helpers.as_ref(),
+        );
+        return match result {
             Ok(()) => Ok(0),
             Err(error) => {
                 eprintln!("{error:#}");

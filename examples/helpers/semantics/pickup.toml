@@ -1,0 +1,38 @@
+[[operation]]
+id = "create-pickup"
+kind = "action"
+phrase = "I create a pickup"
+steps = [{ op = "helper.run", name = "create-pickup" }]
+
+[[operation]]
+id = "complete-pickup"
+kind = "action"
+phrase = "I complete the pickup"
+steps = [{ op = "helper.run", name = "complete-pickup" }]
+
+[[operation]]
+id = "cancel-pickup"
+kind = "action"
+phrase = "I cancel the pickup"
+steps = [{ op = "helper.run", name = "cancel-pickup" }]
+
+[[operation]]
+id = "pickup-ready"
+kind = "observation"
+phrase = "The pickup is ready"
+read = { op = "http.read", path = "/pickups" }
+compare = { equals = ["ready"] }
+
+[[operation]]
+id = "pickup-completed"
+kind = "observation"
+phrase = "The pickup is completed"
+read = { op = "http.read", path = "/pickups" }
+compare = { equals = ["completed"] }
+
+[[operation]]
+id = "pickup-cancelled"
+kind = "observation"
+phrase = "The pickup is cancelled"
+read = { op = "http.read", path = "/pickups" }
+compare = { equals = ["cancelled"] }

@@ -9,6 +9,9 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
+import stat
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -209,7 +212,36 @@ def write_initrd(base, destination, staging, paths):
     destination.write_bytes(base.read_bytes() + gzip.compress(archive, mtime=0))
 
 
-def prepare_locked(payload, browser, output, cache):
+def read_helpers(root, entries):
+    if not entries:
+        return {}
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        directory = os.open(root, flags | os.O_DIRECTORY)
+        stack.callback(os.close, directory)
+        for part in ("pinball", "helpers"):
+            directory = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            stack.callback(os.close, directory)
+        files = {}
+        for name, entry in entries.items():
+            filename = entry["rel_path"]
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) or filename in ("", ".", "..") or "/" in filename:
+                raise ValueError("Invalid helper registration")
+            fd = os.open(filename, flags | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as source:
+                mode = os.fstat(source.fileno()).st_mode
+                if not stat.S_ISREG(mode) or not mode & 0o111:
+                    raise ValueError("Helper must be an executable regular file")
+                data = source.read()
+            if hashlib.sha256(data).hexdigest() != entry["digest"]:
+                raise ValueError("Helper changed during guest build")
+            files[name] = data
+        return files
+
+
+def prepare_locked(payload, browser, output, cache, helpers, project_root):
+    helper_files = read_helpers(project_root, helpers)
     profile = host_profile()
     if platform.system() == "Linux":
         kvm = Path("/dev/kvm")
@@ -229,13 +261,15 @@ def prepare_locked(payload, browser, output, cache):
             if path.is_file()
         },
     }
+    if helpers:
+        inputs["helpers"] = helpers
     manifest = output / "guest.json"
     if manifest.exists() and all((output / name).is_file() for name in ("vmlinuz", "initrd", "root.qcow2")):
         try:
             current = json.loads(manifest.read_text())
         except json.JSONDecodeError:
             current = {}
-        if current.get("schema") == 1 and current.get("inputs") == inputs:
+        if current.get("schema") == 1 and current.get("inputs") == inputs and (not helpers or (output / "helper-token").is_file()):
             print(json.dumps(current))
             return
 
@@ -253,8 +287,20 @@ def prepare_locked(payload, browser, output, cache):
         prepared = stage / "prepared"
         prepared.mkdir()
         provision_initrd = stage / "provision.initrd"
-        write_initrd(initrd, provision_initrd, stage,
-                     ["pinball-init", "app.tar", "cdp-relay.py", "guest-adapter.py", "browser-command"])
+        provision_paths = ["pinball-init", "app.tar", "cdp-relay.py", "guest-adapter.py", "browser-command"]
+        if helpers:
+            prepared.chmod(0o700)
+            bundle = stage / "pinball-helpers"
+            bundle.mkdir(mode=0o700)
+            token = secrets.token_hex(32)
+            for path in (stage / "helper-token", prepared / "helper-token"):
+                with path.open("x") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(token)
+            for name, data in helper_files.items():
+                (bundle / name).write_bytes(data)
+            provision_paths += ["helper-token", "pinball-helpers", *[f"pinball-helpers/{p.name}" for p in bundle.iterdir()]]
+        write_initrd(initrd, provision_initrd, stage, provision_paths)
         disk = prepared / "root.qcow2"
         copy_disk(base_disk, disk)
         boot_log = output.with_suffix(".provision.log")
@@ -289,6 +335,8 @@ def prepare_locked(payload, browser, output, cache):
             "browser_version": browser_version,
             "inputs": inputs,
         }
+        if helpers:
+            metadata.update(helpers=inputs["helpers"], helper_port=931)
         (prepared / "guest.json").write_text(json.dumps(metadata, indent=2) + "\n")
         previous = stage / "previous"
         if output.exists():
@@ -302,12 +350,12 @@ def prepare_locked(payload, browser, output, cache):
         print(json.dumps(metadata))
 
 
-def prepare(payload, browser, output, cache=None):
+def prepare(payload, browser, output, cache=None, helpers=None, project_root=None):
     cache = default_cache() if cache is None else cache
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare_locked(payload, browser, output, cache)
+        prepare_locked(payload, browser, output, cache, helpers, project_root)
 
 
 def main():
@@ -316,9 +364,11 @@ def main():
     parser.add_argument("--browser", default="/usr/bin/chromium", help="browser executable installed by provision, or 'none' for browserless guests")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=None, help="download cache directory for boot and base Linux files")
+    parser.add_argument("--project-root", type=Path)
     args = parser.parse_args()
     cache = args.cache.resolve() if args.cache is not None else None
-    prepare(args.payload.resolve(strict=True), args.browser, args.output.resolve(), cache)
+    helpers = json.load(sys.stdin) if args.project_root else None
+    prepare(args.payload.resolve(strict=True), args.browser, args.output.resolve(), cache, helpers, args.project_root)
 
 
 if __name__ == "__main__":

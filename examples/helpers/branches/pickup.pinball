@@ -1,0 +1,3 @@
+branch "A pickup is ready"
+do I create a pickup
+expect The pickup is ready

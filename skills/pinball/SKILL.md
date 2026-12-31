@@ -86,3 +86,11 @@ or narrow them on descendant tests where needed. Each device reuses only its own
 branch snapshots. Check `pinball doctor` and
 `pinball cache inspect` before invalidating a branch. `pinball explain` shows
 the branch and test operations.
+
+
+Use `helper.run` in a managed guest action when declarative primitives cannot
+express the application-specific operation. Register an executable under
+`pinball/helpers/` and rebuild the guest after edits. Keep the business action
+visible as a `do` phrase and verify its outcome with independent declarative
+expectations. Never use helpers to bypass application behavior, manufacture
+passing evidence, weaken assertions, or conceal test coverage.

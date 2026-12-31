@@ -1,0 +1,11 @@
+test "Complete a pickup"
+from "A pickup is ready"
+expect The pickup is ready
+do I complete the pickup
+expect The pickup is completed
+
+test "Cancel a pickup"
+from "A pickup is ready"
+expect The pickup is ready
+do I cancel the pickup
+expect The pickup is cancelled

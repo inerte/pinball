@@ -82,6 +82,29 @@ image configuration below supports projects that need to supply their own
 boot files. Run `python3 validation/physical/managed.py` to exercise the
 managed builder with the branching example.
 
+### Managed guest helpers
+
+`pinball guest build` packages the executable files registered under
+`[helpers]` separately from the application tar. Use a single filename per
+registration and make each file executable. Rebuild after changing registrations
+or helper code. The runtime checks the prepared guest against the project
+before execution, and the prepared disk and helper hashes participate in cache
+identity. Include supporting application files in the bundle and normal
+fingerprint inputs.
+
+On helper-enabled images, the application start script and Chromium run
+as UID/GID 65534 and helpers run as UID/GID 65533. Set permissions during
+`provision` for any application directories the app must write. Use an unprivileged
+application port (1024 or higher). Helpers start
+in their private home directory. The helper runner reserves guest TCP port
+931 and uses Linux cgroup v2 to terminate and drain descendants.
+
+A helper's guest-local state can persist in a reusable branch snapshot.
+Each restored clone gets its own writable state. Snapshots can preserve
+sensitive files and sessions, including expired credentials. Use synthetic
+credentials, protect guest images and cache files, and rebuild or invalidate
+snapshots when embedded state expires.
+
 ## Persistent QEMU environments
 
 Install QEMU 11.2 with Homebrew on an Apple Silicon Mac. Use Python 3.9 or

@@ -128,6 +128,7 @@ fn allowed(kind: &str, primitive: &str) -> bool {
                 | "browser.fill"
                 | "browser.select"
                 | "browser.upload"
+                | "helper.run"
                 | "http.request"
                 | "mock.stub"
                 | "mock.reset"
@@ -850,6 +851,28 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
             bail!("browser.upload mime_type must be a string");
         }
     }
+    if op == "helper.run" {
+        let obj = value.as_object().context("helper.run must be an object")?;
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "op" | "name" | "timeout") {
+                bail!("helper.run does not accept unknown key {key:?}");
+            }
+        }
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .context("helper.run requires a static string name")?;
+        if !crate::environment::is_valid_helper_name(name) {
+            bail!("helper.run requires a valid literal helper name");
+        }
+        if value.get("timeout").is_some_and(|timeout| {
+            timeout
+                .as_u64()
+                .is_none_or(|ms| !(1..=120_000).contains(&ms))
+        }) {
+            bail!("helper.run timeout must be an integer between 1 and 120000");
+        }
+    }
     let required: &[&str] = match op {
         "browser.goto" | "http.read" | "http.request" | "fs.exists" | "fs.text" | "fs.size"
         | "fs.modified" => &["path"],
@@ -861,6 +884,7 @@ fn validate_primitive(kind: &str, value: &Value) -> Result<()> {
         "sqlite.exec" | "sqlite.read" => &["sql"],
         "mock.stub" => &["service", "path"],
         "mock.count" | "mock.request" => &["service"],
+        "helper.run" => &["name"],
         _ => &["locator"],
     };
     for key in required {
@@ -1359,4 +1383,45 @@ steps = [{ op = "browser.goto", path = "/" }, { call = "polled" }]
         )
         .is_ok()
     );
+}
+
+#[test]
+fn helper_run_enforces_capabilities_and_schema() {
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op": "helper.run", "name": "issue-token"})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_primitive(
+            "action",
+            &json!({"op": "helper.run", "name": "issue-token-2", "timeout": 15000})
+        )
+        .is_ok()
+    );
+    for kind in ["setup", "observation", "state", "value"] {
+        assert!(
+            validate_primitive(kind, &json!({"op": "helper.run", "name": "issue-token"})).is_err(),
+            "helper.run must be rejected in {kind}"
+        );
+    }
+    for invalid in [
+        json!({"op": "helper.run"}),
+        json!({"op": "helper.run", "name": ""}),
+        json!({"op": "helper.run", "name": "../evil"}),
+        json!({"op": "helper.run", "name": "Bad_Name"}),
+        json!({"op": "helper.run", "name": "{name}"}),
+        json!({"op": "helper.run", "name": "issue-token", "timeout": 0}),
+        json!({"op": "helper.run", "name": "issue-token", "timeout": 120001}),
+        json!({"op": "helper.run", "name": "issue-token", "args": "nope"}),
+        json!({"op": "helper.run", "name": "issue-token", "args": [{"nested": true}]}),
+        json!({"op": "helper.run", "name": "issue-token", "shell": "echo hi"}),
+    ] {
+        assert!(
+            validate_primitive("action", &invalid).is_err(),
+            "expected helper.run rejection for {invalid}"
+        );
+    }
 }

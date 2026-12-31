@@ -542,13 +542,65 @@ expect
     print("managed mock missing-env transport diagnostic passed", flush=True)
 
 
+def check_helpers(scratch, guest_cache=None):
+    project = scratch / "helpers"
+    project.mkdir()
+    example = copy_example("helpers", project)
+    shutil.copytree(example / "pinball", project / "pinball")
+    for filename in ("app.py", "start", "provision", "pinball.toml"):
+        shutil.copy2(example / filename, project / filename)
+    config = project / "pinball.toml"
+    config.write_text(config.read_text().replace('".pinball/guest"', '"guest"') + 'cache = "cache"\n')
+    bundle = project / "app.tar"
+    pack_payload([project / name for name in ("app.py", "start", "provision")], bundle)
+
+    def build():
+        options = ["--cache", str(guest_cache / "helper-base")] if guest_cache else []
+        run_cli(project, "guest", "build", "--payload", str(bundle), "--browser", "none", *options)
+
+    config.write_text(config.read_text().replace("[helpers]", '[helpers]\nfail = "fail.py"\nslow = "slow.py"'))
+    for name, body in (
+        ("fail", 'print("HELPER_PRIVATE_STDOUT")\nprint("HELPER_PRIVATE_STDERR", file=__import__("sys").stderr)\nraise SystemExit(17)\n'),
+        ("slow", 'import subprocess, time\nsubprocess.Popen(["/bin/sleep", "60"], start_new_session=True)\ntime.sleep(60)\n'),
+    ):
+        script = project / "pinball" / "helpers" / f"{name}.py"
+        script.write_text("#!/usr/bin/env python3\n" + body)
+        script.chmod(0o755)
+        (project / "semantics" / f"{name}.toml").write_text(
+            f'[[operation]]\nid = "{name}"\nkind = "action"\nphrase = "I run {name}"\n'
+            f'steps = [{{ op = "helper.run", name = "{name}", timeout = 750 }}]\n'
+        )
+        (project / "tests" / f"{name}.pinball").write_text(f'test "Run {name}"\ndo I run {name}\n')
+
+    build()
+    for expected in ("Create snapshot", "Restore cached branch"):
+        _, output = run_cli(project, "run", "tests/pickup.pinball", "--json", "--", "--workers=2")
+        cases = [event for event in events(output) if event.get("type") == "test"]
+        assert len(cases) == 2 and all(case["status"] == "passed" for case in cases), output
+        assert expected in output, output
+    for name, expected in (("fail", "exited with status 17"), ("slow", "timed out after 750 ms")):
+        _, output = run_cli(project, "run", f"tests/{name}.pinball", "--json", code=1)
+        assert expected in output and "HELPER_PRIVATE_" not in output, output
+        assert f"tests/{name}.pinball" in output and f"semantics/{name}.toml" in output, output
+
+    script = project / "pinball/helpers/create-pickup.py"
+    script.write_text(script.read_text() + "\n# changed helper revision\n")
+    _, output = run_cli(project, "run", "tests/pickup.pinball", "--json", code=3)
+    assert "registered helpers changed" in output, output
+    build()
+    _, output = run_cli(project, "run", "tests/pickup.pinball", "--json")
+    assert "Create snapshot" in output, output
+    print("Managed helper execution, cleanup, clone isolation and invalidation passed", flush=True)
+
+
 SUITES = {
     "branching": check_branching,
     "banking": check_banking,
     "tasks": check_tasks,
     "mocks": check_mocks,
+    "helpers": check_helpers,
 }
-SUITE_ORDER = ("branching", "banking", "tasks", "mocks")
+SUITE_ORDER = ("branching", "tasks", "banking", "mocks", "helpers")
 
 
 def warm_shared_downloads():
