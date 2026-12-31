@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import uuid
 
-database = Path("data/pickups.json")
+database = Path(__file__).resolve().parent / "data" / "pickups.json"
 
 
 def save(pickups):

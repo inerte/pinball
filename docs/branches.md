@@ -105,6 +105,11 @@ chown 65534:65534 data
 chmod 0700 data
 ```
 
+If the process needs its current directory to be writable, change into the
+owned directory in `start` before launching the application. For instance,
+`cd /app/data` followed by `exec python3 /app/app.py` leaves the application
+code in place and starts it with a writable current directory.
+
 Use an application port of 1024 or higher. Pinball manages Chromium's profile
 permissions. The helper runner reserves guest TCP port 931 and uses Linux
 cgroup v2 to terminate and drain descendants.

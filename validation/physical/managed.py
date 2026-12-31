@@ -557,7 +557,7 @@ def helper_project(scratch, name, browser=False):
                              "apt-get -q -y install --no-install-recommends chromium\n")
         start = project / "start"
         start.write_text('#!/bin/sh\nset -eu\ntest "$(id -u):$(id -g)" = "65534:65534"\n'
-                         'test -w data\nexec python3 app.py\n')
+                         'cd data\ntest -w .\nexec python3 ../app.py\n')
     bundle = project / "app.tar"
     pack_payload([project / name for name in ("app.py", "start", "provision")], bundle)
 
