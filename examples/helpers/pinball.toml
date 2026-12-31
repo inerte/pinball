@@ -1,0 +1,9 @@
+[helpers]
+create-pickup = "create-pickup.py"
+complete-pickup = "complete-pickup.py"
+cancel-pickup = "cancel-pickup.py"
+
+[environment.qemu]
+managed_image = ".pinball/guest"
+ready_path = "/health"
+fingerprint_inputs = ["app.py", "start", "provision"]

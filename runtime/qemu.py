@@ -5,6 +5,8 @@ import ctypes
 import ctypes.util
 import fcntl
 import hashlib
+import http.client
+import stat
 import json
 import os
 from pathlib import Path
@@ -528,6 +530,8 @@ class Machine:
         services = {"cdp": config["cdp_port"], "http": config["app_port"]}
         if config.get("guest_adapter_port") is not None:
             services["adapter"] = config["guest_adapter_port"]
+        if config.get("helper_port") is not None:
+            services["helper"] = config["helper_port"]
         self.ports = {}
         for name in services:
             port = free_port()
@@ -1222,6 +1226,7 @@ class Worker:
             self.serial_path = None
             guest.close()
             raise
+        self.helper_unsafe = False
         self.loaded_snapshot = key is not None
         self.booted_key = key
         self.image = image
@@ -1258,7 +1263,47 @@ class Worker:
             "basis": prior["name"] if prior else None,
         }
 
+    def run_helper(self, name, timeout):
+        self.helper_unsafe = True
+        with TRACE.span("helper.run", cat="guest") as args:
+            result = {"status": "unconfirmed"}
+            connection = None
+            try:
+                if type(timeout) is not int or not 1 <= timeout <= 120000:
+                    return result
+                fd = os.open(self.config["helper_token"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                        return result
+                    token = source.read(65).decode("ascii")
+                if not re.fullmatch(r"[0-9a-f]{64}", token):
+                    return result
+                connection = http.client.HTTPConnection("127.0.0.1", self.machine.ports["helper"], timeout=timeout / 1000 + 5)
+                connection.request("POST", "/run", json.dumps({"name": name, "timeout": timeout}),
+                                   {"Authorization": "Bearer " + token})
+                response = connection.getresponse()
+                if response.status == 200:
+                    data = json.loads(response.read(513))
+                    if data == {"status": "timeout"}:
+                        result = data
+                    elif isinstance(data, dict) and data.get("status") == "exit":
+                        code = data.get("code")
+                        if type(code) is int and -128 <= code <= 255:
+                            result = {"status": "exit", "code": code}
+            except (OSError, ValueError, KeyError, http.client.HTTPException):
+                pass
+            finally:
+                if connection is not None:
+                    connection.close()
+                args["outcome"] = result["status"]
+                if result["status"] != "unconfirmed":
+                    self.helper_unsafe = False
+            return result
+
     def save(self, key):
+        if getattr(self, "helper_unsafe", False):
+            raise RuntimeError("Helper cleanup could not be confirmed")
         if (
             self.lock_modes.get(key) != "ex"
             or self.guest is None
@@ -1540,6 +1585,8 @@ def main(config):
                     result = worker.estimate(message["key"])
                 elif command == "boot":
                     result = worker.boot(message.get("key"), writable_ram=bool(message.get("writable_ram", False)))
+                elif command == "helper.run":
+                    result = worker.run_helper(message["name"], message["timeout"])
                 elif command == "guest-exit":
                     result = worker.machine.process.poll()
                 elif command == "serial-tail":

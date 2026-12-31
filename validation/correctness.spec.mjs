@@ -93,3 +93,22 @@ test('PINBALL_TRACE_DIR redacts secrets, URLs, paths, and truncated labels with 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('helper actions invoke once and report only bounded status and source locations', async () => {
+  const { mutate } = await import('../runtime/index.ts');
+  const calls = [];
+  const ctx = {
+    runHelper: async (...args) => {
+      calls.push(args);
+      return { status: 'exit', code: 17, stdout: 'private payload' };
+    },
+  };
+  const meta = {
+    origin: { file: 'tests/pickup.pinball', line: 2, column: 1 },
+    source: { file: 'semantics/pickup.toml', line: 1, column: 1 },
+  };
+  await assert.rejects(mutate(ctx, { op: 'helper.run', name: 'pick-up' }, meta),
+    /helper\.run failed at tests\/pickup\.pinball:2.*semantics\/pickup\.toml:1[^\n]*\nexited with status 17$/,
+  );
+  assert.deepEqual(calls, [['pick-up', 15000]]);
+});

@@ -1,10 +1,159 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     process::Command,
 };
+
+#[derive(Debug, Clone)]
+pub struct HelperEntry {
+    pub rel_path: String,
+    pub digest: String,
+}
+
+pub fn is_valid_helper_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_executable(path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(path.metadata()?.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    Ok(path.is_file())
+}
+
+pub fn parse_helpers_config(
+    root: &Path,
+    config: &toml::Table,
+) -> Result<Option<BTreeMap<String, HelperEntry>>> {
+    let Some(raw) = config.get("helpers") else {
+        return Ok(None);
+    };
+    let table = raw.as_table().context(
+        "pinball.toml: [helpers] must be a table mapping helper names to relative paths",
+    )?;
+    let canon_root = fs::canonicalize(root)
+        .with_context(|| format!("failed to resolve project root {}", root.display()))?;
+    let mut helpers = BTreeMap::new();
+    for (name, value) in table {
+        if !is_valid_helper_name(name) {
+            bail!(
+                "pinball.toml: invalid helper name {name:?} (use lowercase letters, digits or '-')"
+            );
+        }
+        let rel_path = value.as_str().filter(|s| !s.is_empty()).with_context(|| {
+            format!("pinball.toml: [helpers].{name} must be a nonempty relative path string")
+        })?;
+        if rel_path.contains(['/', '\\']) || matches!(rel_path, "." | "..") {
+            bail!("pinball.toml: [helpers].{name} must name one file under helpers");
+        }
+        let relative = Path::new("helpers").join(rel_path);
+        let path = relative.as_path();
+        if path.is_absolute()
+            || path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            bail!("pinball.toml: [helpers].{name} must be a relative path inside the project root");
+        }
+        let mut cursor = root.to_path_buf();
+        for component in path.components() {
+            if matches!(component, std::path::Component::CurDir) {
+                continue;
+            }
+            cursor.push(component);
+            let meta = fs::symlink_metadata(&cursor).with_context(|| {
+                format!("pinball.toml: [helpers].{name} path not found: {rel_path}")
+            })?;
+            if meta.file_type().is_symlink() {
+                bail!("pinball.toml: [helpers].{name} must not traverse symlinks: {rel_path}");
+            }
+        }
+        let abs_path = fs::canonicalize(&cursor).with_context(|| {
+            format!("pinball.toml: [helpers].{name} path not found: {rel_path}")
+        })?;
+        if !abs_path.starts_with(&canon_root) {
+            bail!("pinball.toml: [helpers].{name} escapes project root: {rel_path}");
+        }
+        if !abs_path.is_file() || !is_executable(&abs_path)? {
+            bail!(
+                "pinball.toml: [helpers].{name} must point to an executable regular file: {rel_path}"
+            );
+        }
+        let bytes = fs::read(&abs_path).with_context(|| {
+            format!("pinball.toml: failed to read [helpers].{name}: {rel_path}")
+        })?;
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        helpers.insert(
+            name.clone(),
+            HelperEntry {
+                rel_path: rel_path.to_owned(),
+                digest,
+            },
+        );
+    }
+    Ok(Some(helpers))
+}
+
+fn helper_actions(ir: &Value) -> Vec<&Value> {
+    fn collect<'a>(node: &'a Value, actions: &mut Vec<&'a Value>) {
+        if node["primitive"]["op"] == "helper.run" {
+            actions.push(node);
+        }
+        for child in crate::nested(node) {
+            collect(child, actions);
+        }
+    }
+    let mut actions = Vec::new();
+    for scenario in ir["branches"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .chain(ir["tests"].as_array().into_iter().flatten())
+    {
+        collect(&scenario["groups"], &mut actions);
+    }
+    actions
+}
+
+pub fn validate_helpers_in_ir(root: &Path, config: &toml::Table, ir: &Value) -> Result<()> {
+    let helpers = parse_helpers_config(root, config)?;
+    validate_helper_actions(&helper_actions(ir), helpers.as_ref())
+}
+
+fn validate_helper_actions(
+    actions: &[&Value],
+    helpers: Option<&BTreeMap<String, HelperEntry>>,
+) -> Result<()> {
+    for action in actions {
+        let name = action["primitive"]["name"]
+            .as_str()
+            .context("helper.run requires a literal name")?;
+        if !helpers.is_some_and(|helpers| helpers.contains_key(name)) {
+            bail!(
+                "{} ({}): helper.run references unregistered helper {name:?}",
+                crate::format_source(&action["origin"]),
+                crate::format_source(&action["source"])
+            );
+        }
+    }
+    Ok(())
+}
 
 pub fn project_config(root: &Path) -> Result<toml::Table> {
     let path = root.join("pinball.toml");
@@ -258,6 +407,11 @@ pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
     let options = settings
         .as_object_mut()
         .context("missing [environment.qemu] configuration")?;
+    for key in ["helper_port", "helper_token", "_managed_helpers"] {
+        if options.contains_key(key) {
+            bail!("environment.qemu.{key} is reserved for managed helpers");
+        }
+    }
     let Some(image) = options.remove("managed_image") else {
         return Ok(settings);
     };
@@ -302,10 +456,17 @@ pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
     if guest["browser_version"].is_string() {
         managed.push(("browser_version", guest["browser_version"].clone()));
     }
+    if guest.get("helper_port").is_some() {
+        managed.push(("helper_port", guest["helper_port"].clone()));
+        managed.push(("helper_token", json!(directory.join("helper-token"))));
+    }
     for (key, value) in managed {
         if options.insert(key.into(), value).is_some() {
             bail!("environment.qemu.{key} is supplied by the managed image");
         }
+    }
+    if let Some(expected_helpers) = guest.get("helpers").and_then(Value::as_object) {
+        options.insert("_managed_helpers".into(), json!(expected_helpers));
     }
     Ok(settings)
 }
@@ -321,6 +482,9 @@ pub fn qemu_config(
 ) -> Result<Value> {
     validate_environment_config(config)?;
     validate_mocks_in_ir(config, ir)?;
+    let declared_helpers = parse_helpers_config(root, config)?;
+    let actions = helper_actions(ir);
+    validate_helper_actions(&actions, declared_helpers.as_ref())?;
     if !qemu_host_supported() {
         bail!("the QEMU provider requires macOS on Apple Silicon or Linux x86_64 with KVM");
     }
@@ -332,6 +496,36 @@ pub fn qemu_config(
     let settings_object = settings
         .as_object_mut()
         .context("missing [environment.qemu] configuration")?;
+    let managed_helpers = settings_object
+        .remove("_managed_helpers")
+        .and_then(|v| v.as_object().cloned());
+    if let Some(expected) = &managed_helpers {
+        let current = declared_helpers
+            .as_ref()
+            .map(|map| {
+                map.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            json!({"rel_path": v.rel_path, "digest": v.digest}),
+                        )
+                    })
+                    .collect::<serde_json::Map<String, Value>>()
+            })
+            .unwrap_or_default();
+        if &current != expected {
+            bail!(
+                "registered helpers changed since managed guest was built; run pinball guest build"
+            );
+        }
+    } else if declared_helpers.as_ref().is_some_and(|m| !m.is_empty())
+        && qemu.get("managed_image").is_some()
+        && !actions.is_empty()
+    {
+        bail!(
+            "helper.run requires rebuilding the managed guest after registering [helpers] (run pinball guest build)"
+        );
+    }
     let any_browser = ir["tests"]
         .as_array()
         .unwrap()
@@ -388,6 +582,31 @@ pub fn qemu_config(
             .is_none_or(|port| port == 0 || port > 65535)
     {
         bail!("environment.qemu.guest_adapter_port must be a TCP port");
+    }
+    if settings_object.get("helper_port").is_some()
+        && settings_object["helper_port"]
+            .as_u64()
+            .is_none_or(|port| port == 0 || port > 65535)
+    {
+        bail!("environment.qemu.helper_port must be a TCP port");
+    }
+    if !actions.is_empty() && qemu.get("managed_image").is_none() {
+        bail!("helper.run requires a managed guest");
+    }
+    if !actions.is_empty()
+        && (managed_helpers.is_none() || settings_object.get("helper_port").is_none())
+    {
+        bail!(
+            "helper.run requires rebuilding the managed guest after registering [helpers] (run pinball guest build)"
+        );
+    }
+    if let Some(port) = settings_object.get("helper_port") {
+        if ["app_port", "cdp_port", "guest_adapter_port"]
+            .iter()
+            .any(|key| settings_object.get(*key) == Some(port))
+        {
+            bail!("managed helper port conflicts with another guest service");
+        }
     }
     fn supports(value: &Value) -> bool {
         value["op"]
@@ -522,6 +741,7 @@ pub fn build_managed_guest(
     output: &Path,
     browser: Option<&str>,
     cache: Option<&Path>,
+    helpers: Option<&BTreeMap<String, HelperEntry>>,
 ) -> Result<()> {
     if !qemu_host_supported() {
         bail!("managed Linux guests require macOS on Apple Silicon or Linux x86_64 with KVM");
@@ -540,7 +760,33 @@ pub fn build_managed_guest(
     if let Some(cache) = cache {
         command.arg("--cache").arg(cache);
     }
-    let status = command.status()?;
+    let status = if let Some(helpers) = helpers.filter(|helpers| !helpers.is_empty()) {
+        use std::io::Write;
+        let manifest: serde_json::Map<String, Value> = helpers
+            .iter()
+            .map(|(name, entry)| {
+                (
+                    name.clone(),
+                    json!({"rel_path": entry.rel_path, "digest": entry.digest}),
+                )
+            })
+            .collect();
+        let mut child = command
+            .arg("--project-root")
+            .arg(root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let written = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&manifest)?);
+        let status = child.wait()?;
+        written?;
+        status
+    } else {
+        command.status()?
+    };
     if !status.success() {
         bail!("managed guest build failed (exit status {status})");
     }

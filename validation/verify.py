@@ -40,7 +40,7 @@ missing = subprocess.run([BIN, "check", "--root", tasks, "tests/missing.pinball"
 assert missing.returncode == 2 and "missing.pinball" in missing.stderr
 
 # All examples validate cleanly and compile with QEMU snapshot IR v2.
-for example in (tasks, banking, branching):
+for example in (tasks, banking, branching, ROOT / "examples/helpers"):
     assert "Validated" in run(example, "check")
     compiled = run(example, "compile")
     ir = json.loads((example / ".pinball/compiled/pinball-ir.json").read_text())
@@ -63,6 +63,25 @@ assert rust_devices == pw_devices, (len(rust_devices), len(pw_devices), rust_dev
 
 with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
     scratch = Path(scratch)
+
+    helpers = scratch / "helpers"
+    shutil.copytree(ROOT / "examples/helpers", helpers, ignore=shutil.ignore_patterns(".pinball"))
+    helper_config = helpers / "pinball.toml"
+    valid = helper_config.read_text()
+    for bad, message in (
+        ('create-pickup = "../create-pickup.py"', "must name one file"),
+        ('create-pickup = "missing.py"', "path not found"),
+        ('create-pickup = "create-pickup.py"\ncreate-pickup = "create-pickup.py"', "duplicate key"),
+    ):
+        helper_config.write_text(valid.replace('create-pickup = "create-pickup.py"', bad))
+        assert message in run(helpers, "check", code=2)
+    helper_config.write_text(valid.replace('create-pickup = "create-pickup.py"\n', ""))
+    assert "unregistered helper" in run(helpers, "check", code=2)
+    helper_config.write_text(valid)
+    executable = helpers / "helpers/create-pickup.py"
+    executable.rename(executable.with_suffix(".original"))
+    executable.symlink_to(executable.with_suffix(".original"))
+    assert "must not traverse symlinks" in run(helpers, "check", code=2)
 
     # Rejected replay/fixture configs.
     rejected_cfg = scratch / "rejected-cfg"

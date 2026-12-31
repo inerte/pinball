@@ -30,7 +30,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright test validation/flush.spec.mjs
       - run: python3 validation/verify.py
-      - run: pnpm exec playwright test validation/assertions.spec.mjs validation/http.spec.mjs validation/remember.spec.mjs validation/restore.spec.mjs
+      - run: pnpm exec playwright test validation/assertions.spec.mjs validation/http.spec.mjs validation/remember.spec.mjs validation/restore.spec.mjs validation/correctness.spec.mjs
       - run: python3 validation/physical/guest-adapter-test.py
       - run: python3 validation/physical/cdp-relay-test.py
       - run: python3 validation/physical/cache-test.py
@@ -44,6 +44,10 @@ jobs:
         include:
           - group: branching
             args: "--suite branching --jobs 1"
+          - group: helpers
+            args: "--suite helpers --jobs 1"
+          - group: helper-browser
+            args: "--suite helper-browser --jobs 1"
           - group: examples
             args: "--suite tasks banking mocks --jobs 2"
     steps:

@@ -82,6 +82,55 @@ image configuration below supports projects that need to supply their own
 boot files. Run `python3 validation/physical/managed.py` to exercise the
 managed builder with the branching example.
 
+### Managed guest helpers
+
+`pinball guest build` packages the executable files registered under
+`[helpers]` separately from the application tar. Use a single filename per
+registration and make each file executable. Rebuild after changing registrations
+or helper code. The runtime checks the prepared guest against the project
+before execution, and the prepared disk and helper hashes participate in cache
+identity. Include supporting application files in the bundle and normal
+fingerprint inputs.
+
+On helper-enabled images, the application start script and Chromium run
+as UID/GID 65534 and helpers run as UID/GID 65533. The application starts
+in `/app` with a writable home at `/var/lib/pinball/app`. If it needs writable
+working directories under `/app`, create and assign those directories in
+`provision`, which runs as root. Keep executable application files readable
+and avoid transferring ownership of the whole bundle. For example:
+
+```sh
+mkdir -p data
+chown 65534:65534 data
+chmod 0700 data
+```
+
+If the process needs its current directory to be writable, change into the
+owned directory in `start` before launching the application. For instance,
+`cd /app/data` followed by `exec python3 /app/app.py` leaves the application
+code in place and starts it with a writable current directory.
+
+Use an application port of 1024 or higher. Pinball manages Chromium's profile
+permissions. The helper runner reserves guest TCP port 931 and uses Linux
+cgroup v2 to terminate and drain descendants.
+
+Include `pinball.toml` and the registered files under `helpers/` in any
+external CI key that caches managed images. Include the normal bundle,
+provisioning, and platform inputs too. Restore the whole managed image
+directory with its permissions, including the private credential sidecar,
+and restrict cache access to trusted jobs. Run `pinball guest build` after
+restoring the cache so it can verify the build inputs and rebuild as needed.
+
+Helpers share a private home at `/var/lib/pinball/helpers` inside one guest.
+For synthetic session state, write an owner-only file relative to that home,
+use stable names across helpers, and remove expired state when it is no longer
+needed. Helpers start with a restrictive umask. A branch snapshot can include
+the file, so each descendant starts with the captured value and writes to its
+own copy. Use synthetic credentials with lifetimes appropriate for the test,
+and rebuild or invalidate snapshots when they expire. Treat snapshots, guest
+images, and shared caches as sensitive because they can include complete
+sessions and private files.
+
 ## Persistent QEMU environments
 
 Install QEMU 11.2 with Homebrew on an Apple Silicon Mac. Use Python 3.9 or

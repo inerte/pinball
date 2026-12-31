@@ -200,6 +200,41 @@ steps = [
 ]
 ```
 
+### Run an application helper
+
+Prefer declarative primitives when they express the action. Use a helper for
+application-specific behavior that would otherwise require a framework
+extension. Register an executable file under `helpers/` in a managed
+guest project:
+
+```toml
+[helpers]
+create-pickup = "create-pickup.py"
+```
+
+Use the registered name in an action definition:
+
+```toml
+[[operation]]
+id = "create-pickup"
+kind = "action"
+phrase = "I create a pickup"
+steps = [{ op = "helper.run", name = "create-pickup", timeout = 15000 }]
+```
+
+Use `do I create a pickup` in a test or branch. The literal timeout is in
+milliseconds and defaults to 15,000, with a range of 1–120,000. Each invocation
+runs once. A zero exit status succeeds. A nonzero status or timeout fails the
+action. Choose an interpreter with the file's shebang and install it during
+guest provisioning if needed. A helper can call the app on its guest-local
+port. The helper starts in a private, writable directory that it can use across
+actions. Keep business behavior visible in scenarios and verify outcomes with
+independent declarative expectations. Never use helpers to bypass application
+behavior, manufacture passing evidence, weaken assertions, or conceal coverage.
+
+See the [pickup example](../examples/helpers/) and
+[managed guest setup](branches.md#managed-guest-helpers).
+
 ## Start the system under test
 
 Configure `[environment.qemu]` in `pinball.toml` pointing to a prepared

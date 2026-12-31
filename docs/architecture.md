@@ -129,3 +129,19 @@ For an independent packaging exercise, an agent installed Pinball into
 a separate pottery kiln application. Two scenarios replayed the same
 two-level ancestry in parallel and wrote different values to independently
 provisioned records. Both matched their own HTTP and filesystem evidence.
+
+
+## Managed helper execution
+
+The existing QEMU worker forwards a registered helper request over a private
+host-loopback port to a dedicated mode of the guest adapter. The worker reads
+a per-image credential from an owner-only sidecar. The guest adapter checks it
+against a root-only copy before accepting execution. The privileged listener
+port, separate guest users, and guest network isolation protect this interface
+from the application and browser. Guest provisioning remains trusted code.
+
+The adapter directly executes the registered file with a minimal environment
+and discards its output. An invocation's cgroup is drained before it can
+succeed, and uncertain cleanup blocks snapshot publication. Reports contain
+source locations and bounded status information. Traces record execution time.
+An image without helpers starts no helper service or health check.

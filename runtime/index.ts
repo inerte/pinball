@@ -10,7 +10,7 @@ import type { Reporter as PlaywrightReporter, TestResult, TestStep } from '@play
 export { test };
 
 type Data = Record<string, any>;
-type Context = { baseURL: string; root: string; page?: Page; httpURL: string; guestAdapter?: string; mockControl?: string };
+type Context = { baseURL: string; root: string; page?: Page; httpURL: string; guestAdapter?: string; mockControl?: string; runHelper?: (name: string, timeout: number) => Promise<Data> };
 type Check = () => Promise<void>;
 type VerifyMode = 'polled' | 'unpolled';
 type VerifyLeafEntry = { mode: VerifyMode; run: Check };
@@ -318,6 +318,15 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
     await traced('step', 'step.mutate', tArgs, async () => {
       try {
         switch (p.op) {
+          case 'helper.run': {
+            const timeout = p.timeout ?? 15000;
+            const result = await ctx.runHelper?.(p.name, timeout).catch(() => undefined);
+            if (result?.status === 'exit' && result.code === 0) break;
+            const detail = result?.status === 'timeout' ? `timed out after ${timeout} ms`
+              : result?.status === 'exit' && Number.isInteger(result.code) && result.code >= -128 && result.code <= 255
+                ? `exited with status ${result.code}` : 'execution or cleanup could not be confirmed';
+            throw new Error(detail);
+          }
           case 'http.request': await http(ctx,p,false); break;
           case 'sqlite.exec': await sqlite(ctx,p); break;
           case 'mock.stub': await mockControl(ctx, '/stub', p); break;
@@ -349,7 +358,7 @@ export async function mutate(ctx: Context, p: Data, meta: Data): Promise<void> {
           default: throw new Error('Unsupported mutation');
         }
       } catch (error) {
-        const detail = p.op === 'browser.goto' || p.op === 'browser.upload' || p.op === 'http.request' ? '\n' + errorDetail(error) : '';
+        const detail = p.op === 'browser.goto' || p.op === 'browser.upload' || p.op === 'http.request' || p.op === 'helper.run' ? '\n' + errorDetail(error) : '';
         throw new Error('PINBALL_FAILURE: ' + p.op + ' failed at ' + location(meta.origin) + ' (' + location(meta.source) + ')' + detail);
       }
     });
@@ -640,6 +649,7 @@ export function snapshotEntries(branches: BranchStep[], config: Data, project: D
     app_port: config.app_port,
     cdp_port: config.cdp_port,
     guest_adapter_port: config.guest_adapter_port,
+    helper_port: config.helper_port,
     quiesce_path: config.quiesce_path,
     ...(deviceIdentity ? { device: deviceIdentity } : {}),
   };
@@ -1109,13 +1119,17 @@ export async function physicalBranches(
         );
       }
 
-      if (endpoint.adapter) {
+      for (const [service, stage, traceName] of [
+        [endpoint.adapter, 'Guest adapter readiness failed', 'guest.adapter_check'],
+        [endpoint.helper, 'Guest helper readiness failed', 'guest.helper_check'],
+      ]) {
+        if (!service) continue;
         tasks.push(
-          pollComponent('Guest adapter readiness failed', async (rem, signal) => {
-            await traced('node', 'guest.adapter_check', { ...baseArgs }, async () => {
-              const ready = await fetchWithBudget(endpoint.adapter + '/health', Math.min(key ? 5000 : 1000, rem), signal);
+          pollComponent(stage, async (rem, signal) => {
+            await traced('node', traceName, { ...baseArgs }, async () => {
+              const ready = await fetchWithBudget(service + '/health', Math.min(key ? 5000 : 1000, rem), signal);
               try {
-                if (!ready.ok) throw new Error('Guest adapter readiness failed');
+                if (!ready.ok) throw new Error(stage);
               } finally {
                 await ready.body?.cancel().catch(() => {});
               }
@@ -1160,6 +1174,7 @@ export async function physicalBranches(
           'Chromium/CDP unavailable',
           'Guest application readiness failed',
           'Guest adapter readiness failed',
+          'Guest helper readiness failed',
           'Guest restore validation failed',
         ];
         if (fatalFailure) {
@@ -1192,6 +1207,7 @@ export async function physicalBranches(
         root: config.root,
         httpURL: endpoint.http,
         guestAdapter: endpoint.adapter,
+        runHelper: endpoint.helper ? (name, timeout) => request('helper.run', { name, timeout }) : undefined,
         mockControl: endpoint.mockControl,
       };
     });
