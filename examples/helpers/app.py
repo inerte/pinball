@@ -1,13 +1,17 @@
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 import json
 import uuid
 
 database = Path(__file__).resolve().parent / "data" / "pickups.json"
+mutations = Lock()
 
 
 def save(pickups):
-    database.write_text(json.dumps(pickups))
+    pending = database.with_suffix(".tmp")
+    pending.write_text(json.dumps(pickups))
+    pending.replace(database)
 
 
 if not database.exists():
@@ -47,6 +51,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(404, {})
 
     def do_POST(self):
+        with mutations:
+            self.mutate_pickups()
+
+    def mutate_pickups(self):
         pickups = json.loads(database.read_text())
         if self.path == "/new":
             create_pickup(pickups)
@@ -68,4 +76,4 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(409, {})
 
 
-HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
