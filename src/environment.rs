@@ -407,6 +407,11 @@ pub fn qemu_settings(root: &Path, config: &toml::Value) -> Result<Value> {
     let options = settings
         .as_object_mut()
         .context("missing [environment.qemu] configuration")?;
+    for key in ["helper_port", "helper_token", "_managed_helpers"] {
+        if options.contains_key(key) {
+            bail!("environment.qemu.{key} is reserved for managed helpers");
+        }
+    }
     let Some(image) = options.remove("managed_image") else {
         return Ok(settings);
     };
@@ -585,18 +590,15 @@ pub fn qemu_config(
     {
         bail!("environment.qemu.helper_port must be a TCP port");
     }
-    if !actions.is_empty() {
-        if qemu.get("managed_image").is_none()
-            || settings_object.get("helper_port").is_none()
-            || settings_object
-                .get("helper_token")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        {
-            bail!(
-                "helper.run requires rebuilding the managed guest after registering [helpers] (run pinball guest build)"
-            );
-        }
+    if !actions.is_empty() && qemu.get("managed_image").is_none() {
+        bail!("helper.run requires a managed guest");
+    }
+    if !actions.is_empty()
+        && (managed_helpers.is_none() || settings_object.get("helper_port").is_none())
+    {
+        bail!(
+            "helper.run requires rebuilding the managed guest after registering [helpers] (run pinball guest build)"
+        );
     }
     if let Some(port) = settings_object.get("helper_port") {
         if ["app_port", "cdp_port", "guest_adapter_port"]
