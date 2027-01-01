@@ -218,7 +218,7 @@ def read_helpers(root, entries):
     flags = os.O_RDONLY | os.O_NOFOLLOW
     from contextlib import ExitStack
     with ExitStack() as stack:
-        directory = os.open(root, flags | os.O_DIRECTORY)
+        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         stack.callback(os.close, directory)
         directory = os.open("helpers", flags | os.O_DIRECTORY, dir_fd=directory)
         stack.callback(os.close, directory)

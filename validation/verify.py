@@ -78,10 +78,42 @@ with tempfile.TemporaryDirectory(prefix="pinball-validation-") as scratch:
     helper_config.write_text(valid.replace('create-pickup = "create-pickup.py"\n', ""))
     assert "unregistered helper" in run(helpers, "check", code=2)
     helper_config.write_text(valid)
+    helper_config.write_text(valid.replace('ready_path = "/health"', 'app_port = 80\nready_path = "/health"'))
+    assert "1024 or higher" in run(helpers, "check", code=2)
+    helper_config.write_text(valid)
+    import hashlib
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("managed_guest", ROOT / "runtime/managed_guest.py")
+    managed_guest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(managed_guest)
+    symlink_root = scratch / "helpers-link"
+    symlink_root.symlink_to(helpers)
+    entry = {
+        "create-pickup": {
+            "rel_path": "create-pickup.py",
+            "digest": hashlib.sha256((helpers / "helpers/create-pickup.py").read_bytes()).hexdigest(),
+        }
+    }
+    assert managed_guest.read_helpers(symlink_root, entry)["create-pickup"] == (helpers / "helpers/create-pickup.py").read_bytes()
+    symlink_helpers_dir = scratch / "symlink-helpers-dir"
+    symlink_helpers_dir.mkdir()
+    (symlink_helpers_dir / "helpers").symlink_to(helpers / "helpers")
+    try:
+        managed_guest.read_helpers(symlink_helpers_dir, entry)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("expected symlinked helpers directory to be rejected")
     executable = helpers / "helpers/create-pickup.py"
     executable.rename(executable.with_suffix(".original"))
     executable.symlink_to(executable.with_suffix(".original"))
     assert "must not traverse symlinks" in run(helpers, "check", code=2)
+    try:
+        managed_guest.read_helpers(symlink_root, entry)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("expected symlinked helper file to be rejected")
 
     # Rejected replay/fixture configs.
     rejected_cfg = scratch / "rejected-cfg"
