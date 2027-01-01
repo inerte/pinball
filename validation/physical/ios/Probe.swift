@@ -8,7 +8,8 @@ struct Probe: App {
         let args = CommandLine.arguments
         guard args.count >= 3 else { return }
         let resultURL = URL.temporaryDirectory.appending(path: "result-\(args[2]).json")
-        let file = URL.applicationSupportDirectory.appending(path: "outbox.json")
+        guard let root = ProcessInfo.processInfo.environment["PINBALL_PROBE_OUTBOX"] else { return }
+        let file = URL(fileURLWithPath: root, isDirectory: true).appending(path: "outbox.json")
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "org.pinball.branch-probe",

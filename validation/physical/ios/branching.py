@@ -67,27 +67,43 @@ def boot(device):
     sim("bootstatus", device, "-b")
 
 
+def physical_container(device, reported):
+    # CoreSimulator can report the ancestor's absolute path for a cloned app.
+    parts = list(reported.parts)
+    parts[parts.index("Devices") + 1] = device
+    local = Path(*parts)
+    if not local.is_dir():
+        raise RuntimeError(f"Physical app container missing for {device}: {local}")
+    return local
+
+
 def ask(device, operation, *values):
     nonce = uuid.uuid4().hex
-    # SpringBoard and the app registry can still be starting after bootstatus.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 150
     while True:
         try:
-            container = Path(sim("get_app_container", device, BUNDLE, "data"))
-            sim("launch", "--terminate-running-process", device, BUNDLE, operation, nonce, *values)
+            reported = Path(sim("get_app_container", device, BUNDLE, "data"))
+            local = physical_container(device, reported)
+            env = dict(os.environ, SIMCTL_CHILD_PINBALL_PROBE_OUTBOX=str(local / "Library" / "Application Support"))
+            subprocess.run(
+                ["xcrun", "simctl", "launch", "--terminate-running-process",
+                 device, BUNDLE, operation, nonce, *values],
+                env=env, check=True, timeout=45, stdout=subprocess.DEVNULL,
+            )
             break
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(2)
-    result = container / "tmp" / f"result-{nonce}.json"
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        if result.exists():
-            response = json.loads(result.read_text())
-            outbox = Path(response.pop("outboxPath"))
-            response["outboxInDeviceContainer"] = outbox.resolve().is_relative_to(container.resolve())
-            return response
+        for container in (local, reported):
+            result = container / "tmp" / f"result-{nonce}.json"
+            if result.exists():
+                response = json.loads(result.read_text())
+                outbox = Path(response.pop("outboxPath"))
+                response["outboxInDeviceContainer"] = outbox.resolve().is_relative_to(local.resolve())
+                return response
         time.sleep(0.1)
     raise TimeoutError(f"No {operation} result from simulator {device}")
 
