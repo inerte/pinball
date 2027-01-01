@@ -1,0 +1,17 @@
+name: iOS Simulator Branching Probe
+on:
+  push:
+    branches: ['ios-branching-probe/**']
+
+permissions:
+  contents: read
+
+jobs:
+  simulator-branching:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 validation/physical/ios/branching.py
