@@ -43,7 +43,15 @@ def build(directory):
     command("xcrun", "--sdk", "iphonesimulator", "swiftc", "-parse-as-library",
             "-sdk", sdk, "-target", f"{platform.machine()}-apple-ios17.4-simulator",
             str(Path(__file__).with_name("Probe.swift")), "-o", str(app / "Probe"))
-    command("codesign", "--force", "--sign", "-", "--identifier", BUNDLE, str(app))
+    entitlements = directory / "entitlements.plist"
+    application_identifier = f"PINBALLDEV.{BUNDLE}"
+    with entitlements.open("wb") as out:
+        plistlib.dump({
+            "application-identifier": application_identifier,
+            "keychain-access-groups": [application_identifier],
+        }, out)
+    command("codesign", "--force", "--sign", "-", "--identifier", BUNDLE,
+            "--entitlements", str(entitlements), str(app))
     return app
 
 
