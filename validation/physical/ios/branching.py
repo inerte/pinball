@@ -40,9 +40,6 @@ def build(directory):
             "UILaunchScreen": {},
         }, out)
     sdk = command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path")
-    command("xcrun", "--sdk", "iphonesimulator", "swiftc", "-parse-as-library",
-            "-sdk", sdk, "-target", f"{platform.machine()}-apple-ios17.4-simulator",
-            str(Path(__file__).with_name("Probe.swift")), "-o", str(app / "Probe"))
     entitlements = directory / "entitlements.plist"
     application_identifier = f"PINBALLDEV.{BUNDLE}"
     with entitlements.open("wb") as out:
@@ -50,8 +47,12 @@ def build(directory):
             "application-identifier": application_identifier,
             "keychain-access-groups": [application_identifier],
         }, out)
-    command("codesign", "--force", "--sign", "-", "--identifier", BUNDLE,
-            "--entitlements", str(entitlements), str(app))
+    command("xcrun", "--sdk", "iphonesimulator", "swiftc", "-parse-as-library",
+            "-sdk", sdk, "-target", f"{platform.machine()}-apple-ios17.4-simulator",
+            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+            "-Xlinker", "__entitlements", "-Xlinker", str(entitlements),
+            str(Path(__file__).with_name("Probe.swift")), "-o", str(app / "Probe"))
+    command("codesign", "--force", "--sign", "-", "--identifier", BUNDLE, str(app))
     return app
 
 
