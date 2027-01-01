@@ -14,7 +14,7 @@ struct Probe: App {
             kSecAttrService as String: "org.pinball.branch-probe",
             kSecAttrAccount as String: "session"
         ]
-        var result: [String: Any] = [:]
+        var result: [String: Any] = ["outboxPath": file.path]
         do {
             if args[1] == "write" {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),

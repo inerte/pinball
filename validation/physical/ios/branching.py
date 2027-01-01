@@ -84,7 +84,10 @@ def ask(device, operation, *values):
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         if result.exists():
-            return json.loads(result.read_text())
+            response = json.loads(result.read_text())
+            outbox = Path(response.pop("outboxPath"))
+            response["outboxInDeviceContainer"] = outbox.resolve().is_relative_to(container.resolve())
+            return response
         time.sleep(0.1)
     raise TimeoutError(f"No {operation} result from simulator {device}")
 
@@ -105,6 +108,7 @@ def run(directory, stack, report):
             result.get("session") == f"{expected}-session"
             and result.get("outbox") == f"{expected}-outbox"
             and result.get("readStatus") == 0
+            and result.get("outboxInDeviceContainer") is True
             and (operation != "write" or result.get("writeStatus") == 0)
             and "error" not in result
         )
