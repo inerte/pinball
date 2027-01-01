@@ -69,8 +69,17 @@ def boot(device):
 
 def ask(device, operation, *values):
     nonce = uuid.uuid4().hex
-    container = Path(sim("get_app_container", device, BUNDLE, "data"))
-    sim("launch", "--terminate-running-process", device, BUNDLE, operation, nonce, *values)
+    # SpringBoard and the app registry can still be starting after bootstatus.
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            container = Path(sim("get_app_container", device, BUNDLE, "data"))
+            sim("launch", "--terminate-running-process", device, BUNDLE, operation, nonce, *values)
+            break
+        except subprocess.CalledProcessError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(2)
     result = container / "tmp" / f"result-{nonce}.json"
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
