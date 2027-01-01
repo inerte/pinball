@@ -131,8 +131,27 @@ fn helper_actions(ir: &Value) -> Vec<&Value> {
     actions
 }
 
+fn validate_helper_app_port(config: &toml::Table, helpers_enabled: bool) -> Result<()> {
+    if !helpers_enabled {
+        return Ok(());
+    }
+    if let Some(port) = config
+        .get("environment")
+        .and_then(|v| v.get("qemu"))
+        .and_then(|v| v.get("app_port"))
+        .and_then(toml::Value::as_integer)
+        && port < 1024
+    {
+        bail!(
+            "pinball.toml: environment.qemu.app_port must be 1024 or higher when [helpers] are enabled"
+        );
+    }
+    Ok(())
+}
+
 pub fn validate_helpers_in_ir(root: &Path, config: &toml::Table, ir: &Value) -> Result<()> {
     let helpers = parse_helpers_config(root, config)?;
+    validate_helper_app_port(config, helpers.as_ref().is_some_and(|m| !m.is_empty()))?;
     validate_helper_actions(&helper_actions(ir), helpers.as_ref())
 }
 
@@ -575,6 +594,18 @@ pub fn qemu_config(
             bail!("environment.qemu.{key} must be between 1 and {max}");
         }
     }
+    if settings_object.get("helper_port").is_some()
+        || declared_helpers.as_ref().is_some_and(|m| !m.is_empty())
+    {
+        if settings_object["app_port"]
+            .as_u64()
+            .is_some_and(|port| port < 1024)
+        {
+            bail!(
+                "pinball.toml: environment.qemu.app_port must be 1024 or higher when [helpers] are enabled"
+            );
+        }
+    }
     let guest_adapter = settings_object.get("guest_adapter_port").is_some();
     if guest_adapter
         && settings_object["guest_adapter_port"]
@@ -762,6 +793,8 @@ pub fn build_managed_guest(
     }
     let status = if let Some(helpers) = helpers.filter(|helpers| !helpers.is_empty()) {
         use std::io::Write;
+        let canonical_root = fs::canonicalize(root)
+            .with_context(|| format!("failed to resolve project root {}", root.display()))?;
         let manifest: serde_json::Map<String, Value> = helpers
             .iter()
             .map(|(name, entry)| {
@@ -773,7 +806,7 @@ pub fn build_managed_guest(
             .collect();
         let mut child = command
             .arg("--project-root")
-            .arg(root)
+            .arg(&canonical_root)
             .stdin(std::process::Stdio::piped())
             .spawn()?;
         let written = child
@@ -932,5 +965,23 @@ redact_headers = ["x-custom-secret"]
             parse_mocks_config(Path::new("/proj"), &table).is_err(),
             "{invalid}"
         );
+    }
+}
+
+#[test]
+fn validates_app_port_when_helpers_enabled() {
+    let privileged: toml::Table = "[environment.qemu]\napp_port = 80\n".parse().unwrap();
+    assert!(validate_helper_app_port(&privileged, false).is_ok());
+    assert!(
+        validate_helper_app_port(&privileged, true)
+            .unwrap_err()
+            .to_string()
+            .contains("1024 or higher")
+    );
+    for port in [1024, 8080] {
+        let cfg: toml::Table = format!("[environment.qemu]\napp_port = {port}\n")
+            .parse()
+            .unwrap();
+        assert!(validate_helper_app_port(&cfg, true).is_ok());
     }
 }
